@@ -29,7 +29,8 @@ Inputs
   --proposals P        with --trace: record-cleanup proposals (references/record-cleanup.md) as numbered panels on a
                        third tab, "Proposed fixes", with the totals if all are approved, the cross-reference and
                        disagreements between proposals, the owner's decisions, dropped proposals, and the items with no
-                       proposal (data.uncovered)
+                       proposal (data.uncovered); a conflict cell or duplicate counts as covered only by a change that
+                       deletes text; the tab header shows conflicts and duplicate pairs -> deletions (data.deletions)
   --guidance-url U     with --trace: the Correcting duplicates link (default: the installed references/record-trace.md)
                        Every --trace report lists the red and yellow cells and duplicates with no annotation carrying git
                        history (data.unannotated_cells)
@@ -47,7 +48,8 @@ render of templates/change-report.html.j2, which receives only top-level arrays 
 the word-diff fragments are built here (escaped text inside <del>/<ins>).
 
 Output: one JSON envelope ``{success, data, error}`` on stdout. Exit 0 when the report was written, 2 with a
-typed error (VALIDATION.INPUT, SCRIPT.IO, GIT.BASELINE, DRIFT.INVALID, TRACE.INVALID, PROPOSALS.INVALID, DEPENDENCY.SC_COMPOSE, RENDER.FAILED,
+typed error (VALIDATION.INPUT, SCRIPT.IO, GIT.BASELINE, DRIFT.INVALID, TRACE.INVALID, PROPOSALS.INVALID, PROPOSALS.NOT_READY,
+PROPOSALS.DROPPED_UNABSORBED, DEPENDENCY.SC_COMPOSE, RENDER.FAILED,
 SETTINGS.*, SCRIPT.INTERNAL), 130 on interrupt.
 """
 
@@ -903,6 +905,9 @@ PROPOSAL_KINDS = {"delete": "delete", "consolidate": "consolidate", "cut_excess"
                   "keep_with_reason": "keep with reason"}
 LEVELS = ("aggressive", "standard", "conservative")
 RESOLUTIONS = ("cut", "reconcile", "propose_anchor")
+# The only reasons an item may end without a proposal: its proposer failed or timed out (rerun before sending), or
+# the item is outside the statements Raptor served, so there is no text to cut.
+NOT_PROPOSED_CAUSES = ("failed", "not_served")
 DECISIONS = ("approved", "rejected", "changed")
 CODE_RE = re.compile(r"\S+:\S+(?: \S+:\S+)*")
 REPLY_HINT = "Reply e.g.: approve 1-5, reject 6, change 7 to: <text>"
@@ -938,7 +943,14 @@ def is_cut(before: str, after: str, ids: set) -> bool:
     return all(w in ids or w.lower() in words for w in WORD_RE.findall(after))
 
 
-def proposal_problems(doc: Any, records: Dict[str, dict], no_relation: set, owner_quotes: Sequence[str] = ()) -> List[str]:
+def deletes(c: dict, ids: set) -> bool:
+    """True when change ``c`` deletes text: a record delete, a statement delete, or a cut (``after`` is ``before`` minus words)."""
+    before, after = c.get("before"), c.get("after")
+    return before is None or after is None or (_norm(before) != _norm(after) and is_cut(before, after, ids))
+
+
+def proposal_problems(doc: Any, records: Dict[str, dict], no_relation: set, owner_quotes: Sequence[str] = (),
+                      anchor_texts: Sequence[str] = ()) -> List[str]:
     """Every way a proposals file breaks the small schema in references/record-cleanup.md (all listed, not the first)."""
     if not isinstance(doc, dict) or doc.get("schema") != PROPOSALS_SCHEMA or not isinstance(doc.get("proposals"), list):
         return [f"schema must be {PROPOSALS_SCHEMA} with a proposals array"]
@@ -948,13 +960,17 @@ def proposal_problems(doc: Any, records: Dict[str, dict], no_relation: set, owne
         out.append(f"level must be one of {', '.join(LEVELS)}: the level the owner passed or answered (references/record-cleanup.md, Levels)")
     skipped = doc.get("not_proposed", [])
     if not isinstance(skipped, list) or not all(isinstance(x, dict) and isinstance(x.get("slice"), str) and isinstance(x.get("reason"), str)
-                                                and _str_list(x.get("items", [])) for x in skipped):
-        out.append("not_proposed must be a list of {slice, reason, items (the keys of the slice)}")
+                                                and _str_list(x.get("items", [])) and x.get("cause") in NOT_PROPOSED_CAUSES
+                                                for x in skipped):
+        out.append("not_proposed must be a list of {slice, cause, reason, items (the keys of the slice)}, cause one of "
+                   f"{', '.join(NOT_PROPOSED_CAUSES)}: a disputed class is a disputed proposal, not a not_proposed entry")
+    count = len(doc["proposals"])
     dropped = doc.get("dropped", [])
     if not isinstance(dropped, list) or not all(isinstance(x, dict) and all(isinstance(x.get(k), str) for k in ("title", "correlation_id", "reason"))
-                                                for x in dropped):
-        out.append("dropped must be a list of {title, correlation_id, reason}")
-    count = len(doc["proposals"])
+                                                and _str_list(x.get("cells", [])) and _str_list(x.get("duplicates", []))
+                                                and ("into" not in x or _panel(x["into"], count)) for x in dropped):
+        out.append("dropped must be a list of {title, correlation_id, reason, cells, duplicates, into (optional proposal number)}")
+    statement_texts = [_norm(x) for r in records.values() for x in counted_statements(r) + statements(r)] + [_norm(x) for x in anchor_texts]
     approvals = doc.get("approvals")
     if approvals is not None:
         decisions = approvals.get("decisions") if isinstance(approvals, dict) else None
@@ -1003,16 +1019,28 @@ def proposal_problems(doc: Any, records: Dict[str, dict], no_relation: set, owne
         if not isinstance(changes, list):
             out.append(f"proposal {n}: changes must be an array")
             continue
+        disputed = p.get("disputed")
+        if disputed is not None:
+            quotes = disputed.get("quotes") if isinstance(disputed, dict) else None
+            if not isinstance(disputed, dict) or not isinstance(disputed.get("reason"), str) or not disputed["reason"].strip() \
+                    or not _str_list(quotes) or len(quotes) < 2 or not all(q.strip() for q in quotes):
+                out.append(f"proposal {n}: disputed must be " + "{reason, quotes}: why the proposer disputes Jev's class and "
+                           "both statements quoted exactly")
+            else:
+                for q in quotes:
+                    if not any(_norm(q) in x for x in statement_texts):
+                        out.append(f"proposal {n}: disputed quote “{_norm(q)}” is not a record statement or anchor text, quoted exactly")
+            ids = set(records)
+            if not changes or not all(isinstance(c, dict) and deletes(c, ids) for c in changes) \
+                    or not (p.get("cells") or p.get("duplicates")):
+                out.append(f"proposal {n}: a disputed proposal is the default deletion for the cells or duplicates it names "
+                           "(duplicate: delete one copy, keeps = the other; conflict: cut the conflicting clause)")
         has_anchor = isinstance(p.get("proposed_anchor"), str) and bool(p["proposed_anchor"].strip())
         resolution = p.get("resolution")
         if kind == "keep_with_reason":
             if changes:
                 out.append(f"proposal {n}: keep_with_reason changes nothing; move the changes to another proposal")
             covered = [r for r in recs if r in records and r not in no_relation]
-            evidence = CODE_RE.fullmatch(str(p.get("code") or "")) or str(src.get("quote") or "").strip()
-            if level == "aggressive" and not covered and not evidence:
-                out.append(f"proposal {n}: keep_with_reason at aggressive needs evidence that is not the proposer's prose: "
-                           "code (\"file:symbol\") or the owner's words in source.quote; otherwise the record is deleted")
             if covered and level == "aggressive":
                 out.append(f"proposal {n}: keep_with_reason is refused at aggressive for a record an anchor covers ({', '.join(covered)})")
             elif covered and not CODE_RE.fullmatch(str(p.get("code") or "")):
@@ -1092,17 +1120,58 @@ def proposal_cross(proposals: List[Tuple[int, dict]], records: Dict[str, dict]) 
     return xref, clashes
 
 
-def coverage(t: dict, proposals: List[Tuple[int, dict]], not_proposed: List[dict]) -> List[str]:
-    """Red and yellow cells, duplicates and unanchored records that end in neither a proposal nor a not_proposed entry."""
+def deletion_cover(t: dict, proposals: List[Tuple[int, dict]]) -> Tuple[Dict[str, bool], set]:
+    """Conflict cells and duplicates cleared by deletion: {key: by a disputed proposal}, and the wholly deleted records.
+    A key counts when a proposal names it and deletes text from its record (a cell's record; a duplicate's item or partner)."""
+    ids = {r["id"] for r in t["records"]}
+    deleted = {c["record"] for _, p in proposals for c in p.get("changes", []) if c.get("before") is None}
+    cover: Dict[str, bool] = {}
+    for _, p in proposals:
+        cut = {c["record"] for c in p.get("changes", []) if deletes(c, ids)}
+        for k in p.get("cells", []) + p.get("duplicates", []):
+            parts = k.split("/")
+            if set(parts[:1] if k in p.get("cells", []) else parts[:2]) & cut:
+                cover[k] = cover.get(k, False) or bool(p.get("disputed"))
+    return cover, deleted
+
+
+def coverage(t: dict, proposals: List[Tuple[int, dict]], not_proposed: List[dict]) -> Tuple[List[str], dict]:
+    """Items not covered, and the deletion counts for the tab header. A conflict cell or duplicate is covered only by a
+    change deleting text (references/record-cleanup.md); yellow cells by a proposal or a not_proposed entry. A record no
+    anchor covers is not a finding by itself."""
     listed = {k for _, p in proposals for k in p.get("cells", []) + p.get("duplicates", [])}
     listed |= {k for x in not_proposed for k in x.get("items", [])}
-    named = {r for _, p in proposals for r in p.get("records", [])}
-    deleted = {c["record"] for _, p in proposals for c in p.get("changes", []) if c.get("before") is None}
-    out = [f"{c['record']}/{c['anchor']}" for c in t["cells"]
-           if c["class"] in TRACE_DETAIL and f"{c['record']}/{c['anchor']}" not in listed and c["record"] not in deleted]
-    out += [dup_key(o) for o in t.get("overlap") or [] if o.get("class") == "duplicate" and dup_key(o) not in listed
-            and not {o["item"], o["partner"]} & deleted]
-    out += [r for r in (t.get("summary") or {}).get("records_with_no_relation") or [] if r not in named and r not in listed]
+    cover, deleted = deletion_cover(t, proposals)
+    conflicts = [f"{c['record']}/{c['anchor']}" for c in t["cells"] if c["class"] == "conflicts"]
+    dups = [dup_key(o) for o in t.get("overlap") or [] if o.get("class") == "duplicate"]
+    by_key = {dup_key(o): o for o in t.get("overlap") or []}
+    gone = {k for k in conflicts if k.split("/")[0] in deleted} | {k for k in dups if {by_key[k]["item"], by_key[k]["partner"]} & deleted}
+    out = [k for k in conflicts if k not in cover and k not in gone]
+    out += [f"{c['record']}/{c['anchor']}" for c in t["cells"]
+            if c["class"] == "exceeds" and f"{c['record']}/{c['anchor']}" not in listed and c["record"] not in deleted]
+    out += [k for k in dups if k not in cover and k not in gone]
+    stats = {}
+    for name, keys in (("conflicts", conflicts), ("duplicates", dups)):
+        stats[name] = len(keys)
+        stats[f"{name}_deleted"] = sum(1 for k in keys if k in cover or k in gone)
+        stats[f"{name}_disputed"] = sum(1 for k in keys if cover.get(k))
+    return out, stats
+
+
+def unabsorbed(dropped: List[dict], proposals: List[Tuple[int, dict]]) -> List[str]:
+    """Each dropped proposal whose cells or duplicates the proposal that absorbed it (``into``, else the first number in
+    ``reason``) does not name: '<title> (<correlation_id>) into <n>: missing <keys>'."""
+    out = []
+    for x in dropped:
+        keys = x.get("cells", []) + x.get("duplicates", [])
+        if not keys:
+            continue
+        found = re.search(r"\d+", x["reason"])
+        n = x.get("into", int(found.group()) if found else None)
+        held = set(proposals[n - 1][1].get("cells", []) + proposals[n - 1][1].get("duplicates", [])) if n and 1 <= n <= len(proposals) else set()
+        missing = [k for k in keys if k not in held]
+        if missing:
+            out.append(f"{x['title']} ({x['correlation_id']}) into {n or 'no proposal named'}: missing {', '.join(missing)}")
     return out
 
 
@@ -1207,6 +1276,9 @@ def proposal_vars(n: int, p: dict, t: dict, records: Dict[str, dict], xref: Sequ
         blocks.insert(2, {"heading": "Clears", "items": [x["text"] for x in clears], "links": clears})
     if reworded:
         blocks.insert(2, {"heading": "Rewording (rare; justified)", "items": reworded, "list": len(reworded) > 1})
+    if p.get("disputed"):
+        blocks.insert(0, {"heading": "Disputed by proposer", "list": True,
+                          "items": [p["disputed"]["reason"], *(f"“{_norm(q)}”" for q in p["disputed"]["quotes"])]})
     if decision:
         blocks.insert(0, {"heading": "Owner decision", "items": [decision["status"] + (f": {decision['text']}" if decision.get("text") else "")]})
     if xref:
@@ -1216,7 +1288,7 @@ def proposal_vars(n: int, p: dict, t: dict, records: Dict[str, dict], xref: Sequ
     warnings = list(warnings) + list(clashes)
     if warnings:
         blocks.append({"heading": "Check before approving", "items": warnings, "list": True})
-    title, subtitle = f"{n}. {p['title']}", f"Wave {p['wave']} · {PROPOSAL_KINDS[p['kind']]}"
+    title, subtitle = f"{n}. {p['title']}", f"Wave {p['wave']} · {PROPOSAL_KINDS[p['kind']]}" + (" · disputed by proposer" if p.get("disputed") else "")
     context = [title, subtitle, *[b["items"][0] if not b.get("heading") and len(b["items"]) == 1
                                   else f"{b['heading']}: {b['items'][0]}" if len(b["items"]) == 1
                                   else "\n".join([f"{b['heading']}:", *(f"- {x}" for x in b["items"])]) for b in blocks]]
@@ -1258,7 +1330,8 @@ def build_trace(args: argparse.Namespace, run: Runner) -> Result[dict, ToolError
         if isinstance(loaded, Err):
             return loaded
         no_relation = set((t.get("summary") or {}).get("records_with_no_relation") or [])
-        problems = proposal_problems(loaded.value, records, no_relation, [str(a.get("quote") or "") for a in t["anchors"]])
+        problems = proposal_problems(loaded.value, records, no_relation, [str(a.get("quote") or "") for a in t["anchors"]],
+                                     [str(a.get(k) or "") for a in t["anchors"] for k in ("statement", "quote")])
         if problems:
             return err("PROPOSALS.INVALID", f"{args.proposals} breaks the proposals schema: " + "; ".join(problems[:5]),
                        "Fix every problem in data.problems (references/record-cleanup.md, Proposals file) and rerun.",
@@ -1339,11 +1412,12 @@ def build_trace(args: argparse.Namespace, run: Runner) -> Result[dict, ToolError
                 return text
             prop_sections.append(text.value)
             prop_panels.append(target.as_posix())
-        uncovered = None
+        uncovered, deletions, lost = None, None, []
         if proposals is not None:
             totals, warnings = proposal_effect(proposals, t, records)
             warnings += [x for _, _, x in clashes]
-            uncovered = coverage(t, proposals, not_proposed)
+            uncovered, deletions = coverage(t, proposals, not_proposed)
+            lost = unabsorbed(dropped, proposals)
         warnings = place_warnings + note_warnings + warnings
         gaps = [(f"{c['record']}/{c['anchor']}", f"{c['record']} × {c['anchor']} ({c['class']})", dom_id("cell", f"{c['record']}-{c['anchor']}"))
                 for c in t["cells"] if c["class"] in TRACE_DETAIL and not annotated(c.get("annotation"))]
@@ -1354,8 +1428,9 @@ def build_trace(args: argparse.Namespace, run: Runner) -> Result[dict, ToolError
         if proposals is not None:
             disagree = [x for _, _, x in clashes]
             for n_, what in ((len(gaps), "red cells, yellow cells or duplicates have no annotation with git history"),
-                             (len(uncovered or []), "items end in neither a proposal nor a not_proposed entry"),
-                             (len(disagree), "pairs of proposals disagree")):
+                             (len(uncovered or []), "items are not covered (conflicts and duplicates need a deleting proposal)"),
+                             (len(disagree), "pairs of proposals disagree"),
+                             (len(lost), "dropped proposals left cells or duplicates out of the proposal that absorbed them")):
                 if n_:
                     not_ready.append(f"{n_} {what}")
         per_anchor = (t.get("summary") or {}).get("per_anchor") or {}
@@ -1395,7 +1470,13 @@ def build_trace(args: argparse.Namespace, run: Runner) -> Result[dict, ToolError
                  "uncovered": uncovered or [], "dropped": [f"{x['title']} ({x['correlation_id']}): {x['reason']}" for x in dropped],
                  "owner_reply": (approvals or {}).get("reply", ""),
                  "not_ready": not_ready, "draft": "yes" if args.draft else "",
-                 "not_proposed": [f"{x['slice']}: {x['reason']}" for x in not_proposed]}
+                 "not_proposed": [f"{x['slice']} ({x['cause']}): {x['reason']}" for x in not_proposed],
+                 "dropped_unabsorbed": lost,
+                 "deletion_lines": [] if deletions is None else [
+                     f"Conflicts {deletions['conflicts']} → deletions {deletions['conflicts_deleted']}"
+                     f" (disputed by proposer {deletions['conflicts_disputed']})",
+                     f"Duplicate pairs {deletions['duplicates']} → deletions {deletions['duplicates_deleted']}"
+                     f" (disputed by proposer {deletions['duplicates_disputed']})"]}
         page = out / f"{name}.html"
         rendered = render(binary.value, "trace-report.html.j2", shell, page, scratch, run)
         if isinstance(rendered, Err):
@@ -1411,7 +1492,11 @@ def build_trace(args: argparse.Namespace, run: Runner) -> Result[dict, ToolError
                "records": len(t["records"]), "anchors": len(t["anchors"]),
                "proposals": None if proposals is None else len(proposals), "proposal_panels": prop_panels, "totals": totals,
                "warnings": warnings, "level": level or None, "not_proposed": not_proposed, "unannotated_cells": unannotated,
-               "uncovered": uncovered, "dropped": dropped, "approvals": approvals}
+               "uncovered": uncovered, "dropped": dropped, "approvals": approvals, "deletions": deletions, "dropped_unabsorbed": lost}
+    if lost and not args.draft:
+        return err("PROPOSALS.DROPPED_UNABSORBED", "dropped proposals whose cells or duplicates the absorbing proposal does not name: "
+                   + "; ".join(lost), "Add each missing key to the proposal the dropped one's reason names (references/record-cleanup.md, "
+                   "Diagnose step 5) and rerun.", data=data)
     if not_ready and not args.draft:
         return err("PROPOSALS.NOT_READY", "the record-cleanup report is not ready for the owner: " + "; ".join(not_ready),
                    "Fill every gap the page's banner lists (references/record-cleanup.md, Diagnose) and rerun; --draft renders "
