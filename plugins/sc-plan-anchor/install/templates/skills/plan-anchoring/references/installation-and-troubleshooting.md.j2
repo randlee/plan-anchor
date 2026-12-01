@@ -168,6 +168,7 @@ The live judge uses sc-decidr's shared credential lookup: repository `.env`, the
 - macOS: Keychain generic-password item with service `TYPESAFE_API_KEY` and the current account.
 - Windows: Credential Manager generic credential with target `TYPESAFE_API_KEY` and the current account.
 - Linux: Secret Service item returned by `secret-tool lookup service TYPESAFE_API_KEY account "$USER"`.
+- The keyring account comes from `USER`, or `USERNAME` on Windows. Interactive shells set it, but launchd agents, cron jobs, `env -i` and some containers may not. Without either variable the platform credential store is skipped, with no error. In those environments, set `USER` in the job's environment or supply the key through `.env` or `TYPESAFE_API_KEY`.
 
 - Create a key at typesafe.ai. Read it silently so it does not appear in the command line, shell history, or terminal output, then export it in the shell that launches Claude Code or Codex:
   ```bash

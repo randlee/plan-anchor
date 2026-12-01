@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.16.2 — 2026-12-01
+
+- Installation and troubleshooting: the keyring account comes from `USER` (or `USERNAME` on Windows). Environments without either variable (launchd agents, cron jobs, `env -i`, some containers) skip the platform credential store without an error; set `USER` there or use `.env` or `TYPESAFE_API_KEY`. Docs only.
+
 ## 0.16.1 — 2026-11-27
 
 - Record cleanup is agent-driven, with evidence. `jev_judge.py trace` records, for every statement of a record in a red or yellow cell or a duplicate, where its text first appeared (`records[].provenance`: commit, date and summary from `git log -S`, run with argument lists and no shell, in the `--source` repository or the checkout holding `--repository-root`; null with a reason when there is no repository or no match; `--no-provenance` skips it; `--history <checkout>` names the repository for `--index` records). The `anchor-cleanup-proposer` stays read-only (Read, Grep and Glob on every harness; it runs nothing and nothing installs a hook). It takes `repositories` (code checkouts, for code citations) and, for every red cell, yellow cell and duplicate of its slice, returns one annotation in `data.annotations`, beside `data.proposals` and `data.not_proposed`: the offending clauses, what is wrong, the remedy its proposal makes, `jev_disputed`, `provenance` copied from the trace, `stale` (which side is stale and why, its own judgement) or `no_provenance` (the trace's reason). `source.commit` may cite the provenance commit. The proposer is 7.6 KB.
