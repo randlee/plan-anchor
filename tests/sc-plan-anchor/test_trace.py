@@ -565,7 +565,7 @@ def proposal(n_kind, records, changes=(), **extra):
 
 
 PROPOSALS = {"schema": "plan-anchoring/record-cleanup-proposals/1", "level": "conservative",
-             "not_proposed": [{"slice": "duplicates of NFR-003", "reason": "proposer timed out"}], "proposals": [
+             "not_proposed": [{"slice": "duplicates of NFR-003", "cause": "failed", "reason": "proposer timed out"}], "proposals": [
     proposal("consolidate", ["REQ-001", "ADR-002"], [{"record": "REQ-001", "before": "It shall log every copy."}],
              title="Keep the logging rule in ADR-002", source={"ref": "ADR-002"}, duplicates=["ADR-002/REQ-001/1"]),
     proposal("resolve_conflict", ["ADR-002"], [{"record": "ADR-002"}], cells=["ADR-002/ANC-001"], resolution="cut",
@@ -618,7 +618,7 @@ class ProposedFixesTests(unittest.TestCase):
         self.assertIn("Cleanup level: conservative", tab)
         self.assertEqual(env["data"]["level"], "conservative")
         self.assertIn("<h3>Not proposed</h3>", tab)
-        self.assertIn("<li>duplicates of NFR-003: proposer timed out</li>", tab)
+        self.assertIn("<li>duplicates of NFR-003 (failed): proposer timed out</li>", tab)
         self.assertIn("<tr><th scope=\"row\">Records</th><td>3</td><td>2</td></tr>", tab)
         self.assertIn("<tr><th scope=\"row\">Statements</th><td>3</td><td>1</td></tr>", tab)
         self.assertIn("<tr><th scope=\"row\">Duplicates</th><td>1</td><td>0</td></tr>", tab)
@@ -778,16 +778,16 @@ class ProposedFixesTests(unittest.TestCase):
                         source={"ref": "ADR-002", "commit": "abc1234"}, duplicates=["ADR-002/REQ-001/1"], cells=["REQ-001/ANC-001"])
         cut = proposal("resolve_conflict", ["ADR-002"], [{"record": "ADR-002"}], cells=["ADR-002/ANC-001", "REQ-001/ANC-001"], resolution="cut")
         doc = {"schema": PROPOSALS["schema"], "level": "standard", "proposals": [keep, cut],
-               "not_proposed": [{"slice": "unanchored", "reason": "proposer timed out"}]}
+               "not_proposed": [{"slice": "unanchored", "cause": "failed", "reason": "proposer timed out"}]}
         rc, env = self.report("--proposals", write(self.tmp, "x.json", doc), "--guidance-url", "record-trace.md#correcting-duplicates")
         self.assertEqual(rc, 0, env)
         self.assertEqual((env["data"]["totals"]["exceeds"], env["data"]["totals"]["exceeds_cleared"]), (1, 1), "a cell two proposals claim counts once")
         self.assertIn("proposals 1 and 2 disagree: 2 deletes ADR-002 statement 1, which 1 keeps", env["data"]["warnings"])
-        self.assertEqual(env["data"]["uncovered"], ["NFR-003"], "an unanchored record with no proposal and no listed not_proposed item")
+        self.assertEqual(env["data"]["uncovered"], [], "a record no anchor covers is not a finding by itself")
         page = Path(env["data"]["html"]).read_text(encoding="utf-8")
         self.assertIn('href="record-trace.md#correcting-duplicates"', page)
         self.assertIn("<tr><th scope=\"row\">Exceeds</th><td>1</td><td>0</td></tr>", page)
-        self.assertIn("<h3>Not covered by a proposal (1)</h3>", page)
+        self.assertNotIn("<h3>Not covered by a proposal", page)
         first = Path(env["data"]["proposal_panels"][0]).read_text(encoding="utf-8")
         for text in ('<a href="#rec-REQ-001" data-panel="rec-REQ-001">REQ-001</a>', "<h3>Clears</h3>",
                      '<a href="#cell-REQ-001-ANC-001" data-panel="cell-REQ-001-ANC-001">REQ-001 × ANC-001 (exceeds)</a>',
@@ -806,13 +806,14 @@ class ProposedFixesTests(unittest.TestCase):
         anchor_fix = proposal("resolve_conflict", ["ADR-002"], cells=["ADR-002/ANC-001"], resolution="propose_anchor",
                               proposed_anchor="Runtime crates are written from scratch.", harmonized_with=[1])
         doc = dict(doc, proposals=[dict(keep, harmonized_with=[2]), anchor_fix],
-                   not_proposed=[{"slice": "unanchored", "reason": "proposer timed out", "items": ["NFR-003"]}],
+                   not_proposed=[{"slice": "unanchored", "cause": "failed", "reason": "proposer timed out", "items": ["NFR-003"]}],
                    dropped=[{"title": "Delete REQ-001", "correlation_id": "wave-1-dups", "reason": "merged into 1"}],
                    approvals={"reply": "approve 1, change 2 to: keep the copy rule", "decisions": [
                        {"panel": 1, "status": "approved"}, {"panel": 2, "status": "changed", "text": "keep the copy rule"}]})
         rc, env = self.report("--proposals", write(self.tmp, "h.json", doc))
         self.assertEqual(rc, 0, env)
-        self.assertEqual((env["data"]["warnings"], env["data"]["uncovered"]), ([], []))
+        # A proposed anchor deletes no text, so the conflict it resolves is not covered (only a deletion covers a conflict).
+        self.assertEqual((env["data"]["warnings"], env["data"]["uncovered"]), ([], ["ADR-002/ANC-001"]))
         page = Path(env["data"]["html"]).read_text(encoding="utf-8")
         for text in ("<h3>Owner reply</h3>", "approve 1, change 2 to: keep the copy rule", "<h3>Dropped or merged by the lead</h3>",
                      "Delete REQ-001 (wave-1-dups): merged into 1"):
@@ -870,7 +871,7 @@ class ProposedFixesTests(unittest.TestCase):
         self.assertEqual(rc, 0, env)
         self.assertIn("Draft: not for the owner.", Path(env["data"]["html"]).read_text(encoding="utf-8"))
         ready = {"schema": PROPOSALS["schema"], "level": "standard",
-                 "not_proposed": [{"slice": "unanchored", "reason": "judged separately", "items": ["NFR-003"]}],
+                 "not_proposed": [{"slice": "unanchored", "cause": "failed", "reason": "proposer timed out", "items": ["NFR-003"]}],
                  "proposals": [proposal("resolve_conflict", ["ADR-002"], [{"record": "ADR-002"}], cells=["ADR-002/ANC-001"], resolution="cut")]}
         notes = [{"record": "ADR-002", "anchor": "ANC-001", "what": "x", "remedy": "Delete ADR-002.", "no_provenance": "not committed"},
                  {"duplicate": "ADR-002/REQ-001/1", "what": "x", "remedy": "Delete ADR-002.", "no_provenance": "not committed"}]
@@ -878,16 +879,107 @@ class ProposedFixesTests(unittest.TestCase):
         self.assertEqual((rc, env["data"]["not_ready"]), (0, []), env)
         self.assertNotIn('class="banner"', Path(env["data"]["html"]).read_text(encoding="utf-8"))
 
-    def test_aggressive_keep_of_an_unanchored_record_needs_code_or_an_owner_quote(self):
+    def test_conflicts_and_duplicates_are_covered_only_by_a_deletion(self):
+        """A not_proposed entry or a rewording no longer covers a red cell or duplicate; a deleting change does, and the
+        tab header counts conflicts and duplicate pairs against deletions."""
+        listed = {"schema": PROPOSALS["schema"], "level": "standard", "proposals": [],
+                  "not_proposed": [{"slice": "s", "cause": "failed", "reason": "proposer timed out",
+                                    "items": ["ADR-002/ANC-001", "ADR-002/REQ-001/1", "NFR-003"]}]}
+        rc, env = self.report("--proposals", write(self.tmp, "n.json", listed))
+        self.assertEqual(rc, 0, env)
+        self.assertEqual(env["data"]["uncovered"], ["ADR-002/ANC-001", "ADR-002/REQ-001/1"], "not_proposed covers neither")
+        self.assertEqual(env["data"]["deletions"], {"conflicts": 1, "conflicts_deleted": 0, "conflicts_disputed": 0,
+                                                    "duplicates": 1, "duplicates_deleted": 0, "duplicates_disputed": 0})
+        reconcile = proposal("resolve_conflict", ["ADR-002"], resolution="reconcile", cells=["ADR-002/ANC-001"],
+                             changes=[{"record": "ADR-002", "before": "Runtime crates must be written from scratch.",
+                                       "after": "Runtime crates are copied, then trimmed.", "reword_justification": "Agree with the anchor."}])
+        cut = proposal("resolve_conflict", ["ADR-002"], resolution="cut", cells=["ADR-002/ANC-001"],
+                       changes=[{"record": "ADR-002", "before": "Runtime crates must be written from scratch.",
+                                 "after": "Runtime crates must be written."}])
+        dup = proposal("consolidate", ["REQ-001", "ADR-002"], [{"record": "REQ-001", "before": "It shall log every copy."}],
+                       duplicates=["ADR-002/REQ-001/1"])
+        rc, env = self.report("--proposals", write(self.tmp, "r.json", dict(listed, proposals=[reconcile, dup])))
+        self.assertEqual(env["data"]["uncovered"], ["ADR-002/ANC-001"], "a rewording deletes no text")
+        rc, env = self.report("--proposals", write(self.tmp, "c.json", dict(listed, proposals=[cut, dup])))
+        self.assertEqual((rc, env["data"]["uncovered"]), (0, []), env)
+        self.assertEqual(env["data"]["deletions"], {"conflicts": 1, "conflicts_deleted": 1, "conflicts_disputed": 0,
+                                                    "duplicates": 1, "duplicates_deleted": 1, "duplicates_disputed": 0})
+        tab = Path(env["data"]["html"]).read_text(encoding="utf-8")
+        self.assertIn("Conflicts 1 → deletions 1 (disputed by proposer 0)", tab)
+        self.assertIn("Duplicate pairs 1 → deletions 1 (disputed by proposer 0)", tab)
+        # A listed key whose record the proposal does not cut is not covered.
+        elsewhere = proposal("delete", ["NFR-003"], [{"record": "NFR-003"}], cells=["ADR-002/ANC-001"])
+        rc, env = self.report("--proposals", write(self.tmp, "e.json", dict(listed, proposals=[elsewhere, dup])))
+        self.assertEqual(env["data"]["uncovered"], ["ADR-002/ANC-001"])
+
+    def test_a_disputed_class_is_a_disputed_deletion_not_a_not_proposed_entry(self):
+        quotes = ["It shall log every copy.", "Runtime crates must be written from scratch."]
+        disputed = proposal("consolidate", ["REQ-001", "ADR-002"],
+                            [{"record": "REQ-001", "before": "It shall log every copy.", "keeps": "Runtime crates must be written from scratch."}],
+                            duplicates=["ADR-002/REQ-001/1"], title="Delete REQ-001's copy",
+                            disputed={"reason": "The two statements govern different things.", "quotes": quotes})
+        cut = proposal("resolve_conflict", ["ADR-002"], [{"record": "ADR-002", "before": "Runtime crates must be written from scratch."}],
+                       resolution="cut", cells=["ADR-002/ANC-001"])
+        doc = {"schema": PROPOSALS["schema"], "level": "standard", "proposals": [disputed, cut],
+               "not_proposed": [{"slice": "u", "cause": "not_served", "reason": "outside the served statements", "items": ["NFR-003"]}]}
+        rc, env = self.report("--proposals", write(self.tmp, "d.json", doc))
+        self.assertEqual(rc, 0, env)
+        self.assertEqual(env["data"]["deletions"]["duplicates_disputed"], 1)
+        self.assertEqual(env["data"]["deletions"]["conflicts_disputed"], 0)
+        panel = Path(env["data"]["proposal_panels"][0]).read_text(encoding="utf-8")
+        for text in ("Wave 1 · consolidate · disputed by proposer", "<h3>Disputed by proposer</h3>",
+                     "The two statements govern different things.", "“It shall log every copy.”",
+                     "“Runtime crates must be written from scratch.”"):
+            self.assertIn(text, panel)
+        self.assertIn("Duplicate pairs 1 → deletions 1 (disputed by proposer 1)", Path(env["data"]["html"]).read_text(encoding="utf-8"))
+        bad = [dict(disputed, disputed={"reason": "x", "quotes": quotes[:1]}),
+               dict(disputed, disputed={"reason": "x", "quotes": ["It shall log each copy.", quotes[1]]}),
+               dict(disputed, changes=[{"record": "REQ-001", "before": "It shall log every copy.", "after": "It logs each copy.",
+                                        "reword_justification": "x"}]),
+               dict(disputed, changes=[])]
+        rc, env = self.report("--proposals", write(self.tmp, "b.json", dict(doc, proposals=bad,
+                              not_proposed=[{"slice": "s", "cause": "disputed", "reason": "Jev is wrong", "items": ["ADR-002/ANC-001"]}])))
+        self.assertEqual((rc, env["error"]["code"]), (2, "PROPOSALS.INVALID"))
+        problems = "\n".join(env["data"]["problems"])
+        for text in ("not_proposed must be a list of {slice, cause, reason, items",
+                     "proposal 1: disputed must be {reason, quotes}",
+                     "proposal 2: disputed quote “It shall log each copy.” is not a record statement or anchor text",
+                     "proposal 3: a disputed proposal is the default deletion", "proposal 4: a disputed proposal is the default deletion"):
+            self.assertIn(text, problems)
+
+    def test_a_dropped_proposals_items_must_be_in_the_proposal_that_absorbed_it(self):
+        cut = proposal("resolve_conflict", ["ADR-002"], [{"record": "ADR-002"}], cells=["ADR-002/ANC-001"], resolution="cut")
+        keep = proposal("keep_with_reason", ["NFR-003"], code="src/page.rs:load")
+        dropped = {"title": "Delete REQ-001's log copy", "correlation_id": "wave-1-dups", "reason": "merged into 1",
+                   "duplicates": ["ADR-002/REQ-001/1"], "cells": ["ADR-002/ANC-001"]}
+        doc = {"schema": PROPOSALS["schema"], "level": "standard", "proposals": [cut, keep], "dropped": [dropped]}
+        notes = write(self.tmp, "a.json", [{"record": "ADR-002", "anchor": "ANC-001", "what": "x", "remedy": "Delete ADR-002.", "no_provenance": "n"},
+                                           {"duplicate": "ADR-002/REQ-001/1", "what": "x", "remedy": "Delete ADR-002.", "no_provenance": "n"}])
+        rc, env = self.report("--proposals", write(self.tmp, "p.json", doc), "--annotations", notes, draft=False)
+        self.assertEqual((rc, env["error"]["code"]), (2, "PROPOSALS.DROPPED_UNABSORBED"))
+        self.assertIn("Delete REQ-001's log copy (wave-1-dups) into 1: missing ADR-002/REQ-001/1", env["error"]["message"])
+        rc, env = self.report("--proposals", write(self.tmp, "p.json", doc), "--annotations", notes)
+        self.assertEqual(rc, 0, env)
+        self.assertEqual(env["data"]["dropped_unabsorbed"], ["Delete REQ-001's log copy (wave-1-dups) into 1: missing ADR-002/REQ-001/1"])
+        page = Path(env["data"]["html"]).read_text(encoding="utf-8")
+        self.assertIn("Dropped proposals whose items the absorbing proposal does not name (1)", page)
+        # into overrides the number in the reason; an absorbing proposal naming every key passes.
+        rc, env = self.report("--proposals", write(self.tmp, "p.json", dict(doc, dropped=[dict(dropped, into=2)])), "--annotations", notes, draft=False)
+        self.assertIn("into 2: missing ADR-002/ANC-001, ADR-002/REQ-001/1", env["error"]["message"])
+        whole = dict(doc, proposals=[dict(cut, duplicates=["ADR-002/REQ-001/1"]), keep])
+        rc, env = self.report("--proposals", write(self.tmp, "p.json", whole), "--annotations", notes, draft=False)
+        self.assertEqual((rc, env["data"]["dropped_unabsorbed"], env["data"]["not_ready"]), (0, [], []), env)
+
+    def test_an_unanchored_record_needs_no_anchor_and_no_code(self):
+        """A record no anchor covers is not a finding by itself: no proposal is required for it, and keeping it at
+        aggressive needs no code or owner quote."""
         keep = proposal("keep_with_reason", ["NFR-003"], source={"ref": "NFR-003"})
         doc = {"schema": PROPOSALS["schema"], "level": "aggressive", "proposals": [keep]}
         rc, env = self.report("--proposals", write(self.tmp, "k.json", doc))
-        self.assertEqual((rc, env["error"]["code"]), (2, "PROPOSALS.INVALID"))
-        self.assertIn("keep_with_reason at aggressive needs evidence", env["data"]["problems"][0])
-        for evidence in ({"code": "src/page.rs:load"}, {"source": {"ref": "ANC-001", "quote": "copy the libraries from the legacy repo"}}):
-            rc, env = self.report("--proposals", write(self.tmp, "k.json", dict(doc, proposals=[dict(keep, **evidence)])))
-            self.assertEqual(rc, 0, env)
-        # The owner's words are verified against the anchors' quotes; prose or a commit summary is not the owner's.
+        self.assertEqual(rc, 0, env)
+        rc, env = self.report("--proposals", write(self.tmp, "e.json", dict(doc, proposals=[])))
+        self.assertEqual((rc, env["data"]["uncovered"]), (0, ["ADR-002/ANC-001", "ADR-002/REQ-001/1"]), env)
+        # The owner's words are still verified against the anchors' quotes; prose or a commit summary is not the owner's.
         rc, env = self.report("--proposals", write(self.tmp, "k.json", dict(doc, proposals=[dict(keep, source={"ref": "NFR-003", "quote": "pages must load in a second"})])))
         self.assertEqual((rc, env["error"]["code"]), (2, "PROPOSALS.INVALID"))
         self.assertIn("source.quote is not the owner's words", " ".join(env["data"]["problems"]))
