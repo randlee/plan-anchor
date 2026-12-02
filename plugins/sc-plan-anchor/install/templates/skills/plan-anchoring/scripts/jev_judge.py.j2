@@ -2396,11 +2396,6 @@ def check_threshold(value: float, name: str = "--threshold") -> Result[float, Cl
     return Ok(value)
 
 
-def batch_request_cap(gate: str, requested: Optional[int]) -> Result[int, ClientError]:
-    """The pinned client still requires a request-cap value; plan-anchor enforces none (0 = unused)."""
-    return Ok(0)
-
-
 def cmd_dedupe(args) -> Result[dict, ClientError]:
     loaded = load_record(args.anchors)
     if isinstance(loaded, Err):
@@ -3326,8 +3321,7 @@ def batch_log_path(run_dir: str, run_name: str) -> Result[pathlib.Path, ClientEr
 
 def run_low_layer(args, lines: list) -> Result[Any, ClientError]:
     """The shared CLI path for `batch` and `bead-batch`: validate, consent, stream, log. Stdout carries only result lines."""
-    _checked = decidr_client.batch_settings(args, args.request_prefix, check_threshold=check_threshold,
-                                                request_cap=batch_request_cap)
+    _checked = decidr_client.batch_settings(args, args.request_prefix, check_threshold=check_threshold)
     if not _checked["ok"]:
         return Err(_checked["error"])
     settings = _checked["value"]
@@ -4757,7 +4751,7 @@ def cmd_tournament(args) -> Result[dict, ClientError]:
                       "questions": [{"candidate_id": b.bundle_id, "questions": b.questions, "roles": roles} for b in bundles]}
                      for c in oracle.cases]
     settings = decidr_client.BatchSettings(gate, args.model, repeat, request["correlation_id"], request["production_confidence_threshold"],
-                             args.timeout, args.max_workers, 0, bool(args.dry_run))
+                             args.timeout, args.max_workers, bool(args.dry_run))
     jobs = []
     for number, line in enumerate(request_lines, start=1):
         got = batch_jobs(line, number, settings, roles)

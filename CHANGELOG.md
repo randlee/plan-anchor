@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.17.0 — 2026-12-02
+
+- Pin sc-decidr 0.5.0 (the sc-agent 0.5.0 wheel; distribution `sc-decidr`, import `sc_agent`, Python 3.11+, wheel asset names unchanged). The wheel no longer refuses requests over 8 MiB (`decision.request_too_large` is gone). `scripts/decidr_client.py` follows the 0.5.0 consumer template: `BatchSettings` drops `max_request_bytes` and `batch_settings()` drops its `request_cap` argument. `jev_judge.py` removes the unused `batch_request_cap` hook. Install sc-decidr 0.5.0 before upgrading.
+
 ## 0.16.2 — 2026-11-28
 
 - Record cleanup ends conflicts and duplicates in deletions. "never by automatic cut" is removed from `references/record-cleanup.md` and `references/record-trace.md`. Every red cell and duplicate ends in a proposal that deletes text; a proposer disputing Jev's class still emits the default deletion (duplicate: delete one copy by home order, `keeps` = the other; conflict: cut the conflicting clause) with the new proposal field `disputed` (`{reason, quotes}`, both statements quoted exactly, only deleting changes), shown as "Disputed by proposer" on its panel so the owner can refuse it. `not_proposed` entries take a required `cause`, `failed` (proposer failed or timed out) or `not_served` (outside the served statements), and no longer cover a red cell or duplicate.
