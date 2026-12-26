@@ -137,9 +137,9 @@ RAPTOR="$(pwd)/raptor"     # pass --raptor "$RAPTOR" to trace
 
 Each repository whose records are traced needs a `.raptor/` inventory (Raptor's README). Without Raptor, `trace --source` returns `DEPENDENCY.RAPTOR`; a repository with no inventory returns `RAPTOR.NO_INVENTORY`. A saved Raptor index (`extract.py --output`) can be passed with `--index` instead of `--source`.
 
-**sc-compose** (1.8.0 or newer)
+**sc-compose** (1.10.1 or newer)
 
-The Python wheel supplies bindings, not the CLI. Use the GitHub release binary (CI uses release 1.8.0). On macOS or Linux, run this in a directory where you want to keep the extracted CLI; choose your release target below:
+The Python wheel supplies bindings, not the CLI. Use the GitHub release binary (CI uses release 1.10.1). On macOS or Linux, run this in a directory where you want to keep the extracted CLI; choose your release target below:
 
 | Machine | target |
 | --- | --- |
@@ -150,14 +150,14 @@ The Python wheel supplies bindings, not the CLI. Use the GitHub release binary (
 
 ```bash
 target=aarch64-apple-darwin
-bundle="sc-compose_1.8.0_${target}"
-curl --fail --location "https://github.com/randlee/sc-compose/releases/download/v1.8.0/${bundle}.tar.gz" --output "${bundle}.tar.gz"
+bundle="sc-compose_1.10.1_${target}"
+curl --fail --location "https://github.com/randlee/sc-compose/releases/download/v1.10.1/${bundle}.tar.gz" --output "${bundle}.tar.gz"
 tar -xzf "${bundle}.tar.gz"
 export PATH="$(pwd)/${bundle}/bin:$PATH"
 sc-compose --version
 ```
 
-Keep that `bin` directory on PATH in future shells. On Windows, install the CLI with `winget install --id randlee.sc-compose --exact`, then run `sc-compose --version` in a new shell. The version must be at least 1.8.0.
+Keep that `bin` directory on PATH in future shells. On Windows, install the CLI with `winget install --id randlee.sc-compose --exact`, then run `sc-compose --version` in a new shell. The version must be at least 1.10.1.
 - The skill uses strict checked-in Jinja2 templates for every anchor-tuning
   request/result. Do not continue with hand-built JSON when this CLI is absent.
 
@@ -210,7 +210,7 @@ Use the full path, or `export PATH="/opt/homebrew/bin:$PATH"` for the session.
 {% if tracker != "br" %}
 | bd | 1.x, Dolt-backed `.beads/` only | `--parent`, `--labels`, `--silent`, `--body-file`, `show --json`, `children --json`, `comment --file`, `ready --exclude-label` |
 {% endif %}
-| sc-compose | 1.8.0 | strict render, declared-variable validation, and `--check-render` |
+| sc-compose | 1.10.1 | strict render, declared-variable validation, and `--check-render` |
 | jq | any current release | gate agents read question-override beads |
 | Raptor | revision `8ce2be83` | `jev_judge.py trace` only: the import index (`metadata.repository`, `requirements`, `decisions`, `diagnostics.issues`) |
 | Jev | `jev-latest` | pin a version once thresholds are tuned |
@@ -218,7 +218,7 @@ Use the full path, or `export PATH="/opt/homebrew/bin:$PATH"` for the session.
 ## PATH troubleshooting
 
 - A tool works in your terminal but not in the skill: Claude Code's bash did not source the shell init that added it to PATH. Export the directory in the session or use the full path.
-- `sc-compose` is missing: install 1.8.0 or newer and rerun the dependency
+- `sc-compose` is missing: install 1.10.1 or newer and rerun the dependency
   gate; do not hand-assemble the fenced tuning payload.
 {% if tracker == "br" %}
 - `br show --json` errors with "no database": run from the repo root that has `.beads/`, or pass `--db <path>`. In a fresh clone br imports `issues.jsonl` into its gitignored database automatically; `br sync --import-only` does it explicitly.

@@ -62,12 +62,12 @@ def _missing_deps():
         except ImportError:
             missing.append(module)
     if "sc_compose" not in missing and isinstance(inst.check_sc_compose(), inst.Err):
-        missing.append("sc_compose (version outside >=1.8.0,<2)")
+        missing.append("sc_compose (version outside >=1.10.1)")
     return missing
 
 
 MISSING = _missing_deps()
-SKIP_REASON = (f"needs {', '.join(MISSING)}: pip install pyyaml 'sc-compose>=1.8.0,<2' "
+SKIP_REASON = (f"needs {', '.join(MISSING)}: pip install pyyaml 'sc-compose>=1.10.1' "
                "(sc-compose must be installed); CI's installer job runs these")
 
 
@@ -93,6 +93,14 @@ class InstallerPythonFloorTests(unittest.TestCase):
         self.assertIsNotNone(match, "installer must have a PEP 723 script block")
         metadata = tomllib.loads("\n".join(line.removeprefix("# ") for line in match.group(1).splitlines()))
         self.assertEqual(metadata["requires-python"], ">=3.11")
+        self.assertIn("sc-compose>=1.10.1", metadata["dependencies"])
+
+    def test_sc_compose_requires_1_10_1_without_an_upper_bound(self):
+        from importlib import metadata
+        for version, expected in (("1.10.0", inst.Err), ("1.10.1", inst.Ok), ("2.0.0", inst.Ok)):
+            with self.subTest(version=version), mock.patch.object(metadata, "version", return_value=version):
+                with mock.patch.object(inst.importlib, "import_module", return_value=object()):
+                    self.assertIsInstance(inst.check_sc_compose(), expected)
 
 
 class SubprocessRunnerTests(unittest.TestCase):
@@ -216,6 +224,21 @@ class RenderingTests(unittest.TestCase):
         out = inst.render_template(self.sc, template, tracker, VERSION)
         self.assertIsInstance(out, inst.Ok, getattr(out, "error", None))
         return out.value
+
+    def test_render_translates_sc_error_value(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bad = Path(tmp) / "bad.md.j2"
+            bad.write_text("---\nname: bad\nversion: 1.0.0\nformat: markdown\nrequired_variables:\n  - tracker\n---\n"
+                           "{{ tracker }} {{ missing }}\n", encoding="utf-8")
+            request = self.sc.ComposeRequest.create(
+                str(bad.parent), self.sc.ComposeMode.file(str(bad)),
+                vars_input={"tracker": "br", "version": VERSION},
+                policy=self.sc.ComposePolicy.create(strict_undeclared_variables=True))
+            self.assertIsInstance(self.sc.compose_file(request), self.sc.ScError)
+            out = inst.render_template(self.sc, bad, "br", VERSION)
+            self.assertIsInstance(out, inst.Err)
+            self.assertEqual(out.error.code, "RENDER.FAILED")
+            self.assertIn("missing", out.error.message)
 
     def test_plugin_ships_only_the_installer_skill_and_no_rendered_tree(self):
         self.assertEqual(sorted(p.name for p in (PLUGIN / "skills").iterdir()), ["plan-anchor-installer"])

@@ -2,7 +2,7 @@
 
 ## 0.16.3 — 2026-12-25
 
-- Support both the sc-compose 1.8 constructor API and 1.10 factory and error-value API during installation.
+- Require sc-compose 1.10.1 or newer and use its factory and error-value API during installation.
 
 ## 0.16.2 — 2026-11-28
 
