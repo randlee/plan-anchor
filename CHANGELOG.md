@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.16.4 — 2026-12-25
+
+- Persist explicit anchor kind updates for legacy and missing kinds.
+
 ## 0.16.3 — 2026-12-25
 
 - Require sc-compose 1.10.1 or newer and use its factory and error-value API during installation.

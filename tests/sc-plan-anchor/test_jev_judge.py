@@ -994,6 +994,20 @@ class RubricTests(unittest.TestCase):
 class KindTests(unittest.TestCase):
     """Anchor kind: directive (default), prohibition (compliance role ignored), structural (plan gate skips Jev)."""
 
+    def test_update_explicit_directive_replaces_legacy_or_missing_kind(self):
+        with tempfile.TemporaryDirectory() as d:
+            for previous in ("decision", None):
+                with self.subTest(previous=previous):
+                    item = anchor(kind=previous) if previous else anchor()
+                    path = write(d, "anchors.json", record(item))
+                    code, out = run_cli(["update", "--anchors", path, "--id", "ANC-001", "--kind", "directive"])
+                    self.assertEqual((code, out["data"]["changed"], out["data"]["version"]), (0, ["kind"], 2))
+                    stored = json.loads(Path(path).read_text())["anchors"][0]
+                    self.assertEqual(stored["kind"], "directive")
+                    self.assertIn("kind", stored["history"][-1]["fields"])
+                    code, out = run_cli(["update", "--anchors", path, "--id", "ANC-001", "--kind", "directive"])
+                    self.assertEqual((code, out["data"]["updated"], out["data"]["version"]), (0, False, 2))
+
     def test_add_update_validate_kind(self):
         with tempfile.TemporaryDirectory() as d:
             path = str(Path(d) / "anchors.json")
