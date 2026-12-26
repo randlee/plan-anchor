@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.16.5 — 2026-12-25
+
+- Pin sc-decidr 0.5.3 and regenerate the shared client.
+
 ## 0.16.4 — 2026-12-25
 
 - Persist explicit anchor kind updates for legacy and missing kinds.

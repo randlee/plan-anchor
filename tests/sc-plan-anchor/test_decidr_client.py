@@ -180,6 +180,7 @@ class DecidrClientTests(unittest.TestCase):
                 config = root / "config"
                 config.mkdir()
                 environment = {"PATH": os.defpath, "TYPESAFE_API_KEY": "env-test-key",
+                               "SC_AGENT_HOME": str(root / "home"),
                                "DECIDR_LOG_ROOT": str(root / "logs"), "PLAN_ANCHOR_LOG_ROOT": str(root / "logs")}
                 request = {"model": "jev-latest", "state": "s", "questions": {"q": {"type": "noul"}}}
                 options = dict(model="jev", project="plan-anchor", abort_on=frozenset(),
