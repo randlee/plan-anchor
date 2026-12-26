@@ -98,7 +98,8 @@ class RetiredVariablesHaveNoEffect(JevTestCase):
 
     def live(self, module, environment):
         self.new_home()
-        environment = dict(environment, HOME=os.environ["HOME"], SC_AGENT_HOME=os.environ["SC_AGENT_HOME"])
+        environment = dict(environment, HOME=os.environ["HOME"], USERPROFILE=os.environ["HOME"],
+                           SC_AGENT_HOME=os.environ["SC_AGENT_HOME"])
         answers = {"relevant": choice("yes", 0.9), "addressed": choice("yes", 0.65), "contradicted": choice("no", 0.9)}
         buf = io.StringIO()
         requests = []

@@ -32,7 +32,7 @@ ITEM = "The runtime crates are not mentioned anywhere in this sprint; it only ad
 
 
 def clean_env():
-    keep = ("PATH", "HOME", "SC_AGENT_HOME", "FAKE_KEY", "SYSTEMROOT", "TMPDIR", "TEMP", "TMP", "PYTHONPATH")
+    keep = ("PATH", "HOME", "USERPROFILE", "SC_AGENT_HOME", "FAKE_KEY", "SYSTEMROOT", "TMPDIR", "TEMP", "TMP", "PYTHONPATH")
     # An explicitly empty environment key fails closed before native-store fallback.
     environment = {k: os.environ[k] for k in keep if k in os.environ}
     test_support = str(Path(__file__).resolve().parent)
