@@ -26,7 +26,7 @@ class IntegrationRunnerInputs(unittest.TestCase):
             renderer = root / 'sdk/templates/integration-report/render.py'
             renderer.parent.mkdir(parents=True)
             renderer.touch()
-            argv = ['integration.py', '--venv', str(root / 'venv'), '--env-file', str(credentials),
+            argv = ['integration.py', '--live', '--venv', str(root / 'venv'), '--env-file', str(credentials),
                     '--key-variable', 'EXPLICIT_TEST_KEY', '--sc-agent-source', str(root / 'sdk'),
                     '--source-sha', 'source', '--pin-tag', 'prerelease/v0.2.5', '--pin-sha', 'wheel',
                     '--platform', 'macos', '--results', str(root / 'results')]
@@ -50,6 +50,23 @@ class IntegrationRunnerInputs(unittest.TestCase):
             self.assertEqual(command[command.index('--output') + 1], str(root / 'site/reports/integration/macos.xhtml'))
             self.assertFalse(credentials.exists())
 
+    def test_live_runner_requires_explicit_opt_in(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            credentials = root / 'credentials.env'
+            credentials.write_text('EXPLICIT_TEST_KEY=synthetic-secret\n')
+            result = run_test_child(
+                [sys.executable, str(ROOT / 'scripts/integration.py'),
+                 '--venv', str(root / 'unused-venv'), '--env-file', str(credentials),
+                 '--key-variable', 'EXPLICIT_TEST_KEY', '--sc-agent-source', str(root),
+                 '--source-sha', 'source', '--pin-tag', 'prerelease/vtest', '--pin-sha', 'wheel',
+                 '--platform', 'macos', '--results', str(root / 'results')],
+                capture_output=True, text=True)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn('--live is required', result.stderr)
+            self.assertFalse(credentials.exists())
+            self.assertFalse((root / 'results').exists())
+
     def test_missing_renderer_names_file_and_consumes_credentials(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
@@ -58,7 +75,7 @@ class IntegrationRunnerInputs(unittest.TestCase):
             source = root / 'absent-source'
             result = run_test_child(
                 [sys.executable, str(ROOT / 'scripts/integration.py'),
-                 '--venv', str(root / 'unused-venv'), '--env-file', str(credentials),
+                 '--live', '--venv', str(root / 'unused-venv'), '--env-file', str(credentials),
                  '--key-variable', 'EXPLICIT_TEST_KEY', '--sc-agent-source', str(source),
                  '--source-sha', 'test-plan-anchor', '--pin-tag', 'prerelease/vtest',
                  '--pin-sha', 'test-sdk', '--platform', 'macos',
@@ -84,7 +101,7 @@ class IntegrationRunnerInputs(unittest.TestCase):
                 renderer = source / 'templates/integration-report/render.py'
                 renderer.parent.mkdir(parents=True)
                 renderer.touch()
-                argv = ['integration.py', '--venv', str(root / 'venv'), '--env-file', str(credentials),
+                argv = ['integration.py', '--live', '--venv', str(root / 'venv'), '--env-file', str(credentials),
                         '--key-variable', 'EXPLICIT_TEST_KEY', '--sc-agent-source', str(source),
                         '--source-sha', 'source', '--pin-tag', 'prerelease/v0.2.5', '--pin-sha', 'wheel',
                         '--platform', 'macos', '--results', str(root / 'results')]

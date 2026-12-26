@@ -15,6 +15,7 @@ import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import Mock, call, patch
 
+import offline_network
 from child_support import run_test_child
 from layout_support import SCRIPTS
 from sc_decidr_test_double import parse_result as parse_wheel_result, envelope, batch_result
@@ -166,7 +167,9 @@ class DecidrClientTests(unittest.TestCase):
                 self.reply({"model": "jev-latest", "answers": {"q": {"type": "noul", "noul": 0.5}},
                             "usage": {"input_tokens": 1, "output_tokens": 1}})
 
-        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        # The server name is unused. Avoid a reverse lookup during server_bind.
+        with patch("socket.getfqdn", return_value="localhost"):
+            server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         server.daemon_threads = True
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()

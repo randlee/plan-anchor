@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 import subprocess
+import sys
 
 HANG_GUARD_SECONDS = 60
 
@@ -17,6 +18,13 @@ def run_test_child(args, **options):
     existing = environment.get("PYTHONPATH", "")
     environment["PYTHONPATH"] = os.pathsep.join(part for part in (test_support, existing) if part)
     options["env"] = environment
+    # The isolated installer tests use -I, which ignores PYTHONPATH. Run the
+    # guard by absolute path without adding test helpers to their import path.
+    if list(args[:2]) == [sys.executable, "-I"]:
+        bootstrap = ("import runpy, sys; runpy.run_path(sys.argv.pop(1)); "
+                     "sys.argv.pop(0); runpy.run_path(sys.argv[0], run_name='__main__')")
+        guard = str(Path(test_support) / "offline_network.py")
+        args = [*args[:2], "-c", bootstrap, guard, *args[2:]]
     try:
         return subprocess.run(args, timeout=timeout, **options)
     except subprocess.TimeoutExpired as error:
