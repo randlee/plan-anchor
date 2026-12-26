@@ -84,7 +84,7 @@ jobs:
           PLAN_ANCHOR_TEST_TRACKER: bd
 
   installer:
-    # The sc-compose wheel and CLI (1.8.0) are required here; the rendering, install and
+    # The sc-compose wheel and CLI (1.10.1) are required here; the rendering, install and
     # history-migration tests need it and fail here instead of skipping.
     strategy:
       fail-fast: false
@@ -100,7 +100,14 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.11"
-      - run: python -m pip install "jsonschema>=4,<5" "pyyaml>=5.1" "sc-compose>=1.8.0,<2"
+      - run: python -m pip install "jsonschema>=4,<5" "pyyaml>=5.1" "sc-compose>=1.10.1"
+      - name: Prepare historical installer environment
+        shell: bash
+        run: |
+          python -m venv "$RUNNER_TEMP/plan-anchor-legacy"
+          legacy_python="$RUNNER_TEMP/plan-anchor-legacy/bin/python"
+          "$legacy_python" -m pip install "pyyaml>=5.1" "sc-compose==1.8.0"
+          echo "PLAN_ANCHOR_LEGACY_PYTHON=$legacy_python" >> "$GITHUB_ENV"
       - name: Install pinned sc-decidr published wheel
         run: python scripts/install_sc_decidr_ci.py
         env:
