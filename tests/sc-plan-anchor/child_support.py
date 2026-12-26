@@ -20,7 +20,8 @@ def run_test_child(args, **options):
     options["env"] = environment
     # The isolated installer tests use -I, which ignores PYTHONPATH. Run the
     # guard by absolute path without adding test helpers to their import path.
-    if list(args[:2]) == [sys.executable, "-I"]:
+    interpreters = (sys.executable, os.environ.get("PLAN_ANCHOR_LEGACY_PYTHON"))
+    if len(args) >= 3 and args[0] in interpreters and args[1] == "-I":
         bootstrap = ("import runpy, sys; runpy.run_path(sys.argv.pop(1)); "
                      "sys.argv.pop(0); runpy.run_path(sys.argv[0], run_name='__main__')")
         guard = str(Path(test_support) / "offline_network.py")
