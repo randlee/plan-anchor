@@ -1,6 +1,20 @@
 # Installed-wheel integration
 
-Unit tests remain offline. Run the live variants only with authorization to send
+Plain `pytest` collects only `tests/sc-plan-anchor`. Its socket and sc-decidr
+guards also run under `python tests/run.py discover -s tests/sc-plan-anchor`
+and in Python test children. Only the local credential-precedence server in
+`test_real_wheel_prefers_environment_then_dotenv_with_keyring_trapped` needs
+loopback. Only the native single-send call accepts its explicit IPv4 loopback
+URL. Python socket clients cannot connect even to loopback.
+
+The guard covers Python children launched through `run_test_child`, including
+isolated installer scripts. Native executables such as Git and curl and isolated
+interpreters launched outside that helper are outside its scope. When upgrading
+sc-decidr to a version with `Run`, guard that entry point and test its refusal
+before using it, or adopt the SDK's offline mode.
+
+The live runner requires `--live` and explicitly selects the installed-wheel
+tests. Run it only with authorization to send
 the bundled, synthetic test inputs to TypeSafe. They reuse the existing judge
 and batch inputs, invoke the real installed client, and check the resulting
 artifact, batch correlation and durable log, and invalid-key auth/redaction.
@@ -28,7 +42,7 @@ Run from a clean plan-anchor checkout, setting these paths and pins to the actua
 installed prerelease and source revision:
 
 ```sh
-python scripts/integration.py --venv "$PRERELEASE_VENV" \
+python scripts/integration.py --live --venv "$PRERELEASE_VENV" \
   --env-file "$TEMP_CREDENTIALS" --key-variable "$TYPESAFE_KEY_VARIABLE" \
   --sc-agent-source "$SC_AGENT_SOURCE" \
   --source-sha "$PLAN_ANCHOR_SHA" --pin-tag "$SC_AGENT_TAG" --pin-sha "$SC_AGENT_SHA" \

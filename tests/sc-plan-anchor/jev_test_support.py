@@ -3,6 +3,7 @@ import contextlib
 import io
 import sys
 
+import offline_network
 import sc_decidr_test_double
 sys.modules["sc_agent"] = sc_decidr_test_double.as_module()
 

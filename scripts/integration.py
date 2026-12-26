@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--live', action='store_true', help='Authorize real TypeSafe requests')
     parser.add_argument('--venv', required=True, type=Path)
     parser.add_argument('--env-file', required=True, type=Path, help='Consumed and deleted, including on failure')
     parser.add_argument('--key-variable', required=True, help='TypeSafe credential variable name from the sc-agent export')
@@ -25,6 +26,8 @@ def main():
     parser.add_argument('--results', required=True, type=Path)
     args = parser.parse_args()
     try:
+        if not args.live:
+            parser.error('--live is required to send requests to TypeSafe')
         if not args.pin_tag.startswith('prerelease/v') and not args.wheel_version:
             parser.error('--wheel-version is required for a source-build label')
         source = args.sc_agent_source.resolve()
