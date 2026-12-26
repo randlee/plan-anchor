@@ -4,7 +4,7 @@
 
 A Claude Code, Codex and Cursor skill that keeps plans, records and the code built from them anchored to what you actually said while planning. Facts you state are captured verbatim as numbered **anchors** and turned into typed questions for [TypeSafe's Jev](https://typesafe.ai) decision model. Jev then checks plans, delivered work and requirement records against them, and every finding quotes your own words back.
 
-> **This skill requires Jev. Data leaves the machine only when you say so.** Capture rubric checks, question tuning, fixture checks, gate runs and record traces send scoped text to `api.typesafe.ai`. They require a TypeSafe credential (`TYPESAFE_API_KEY` or the documented platform credential store) and your recorded consent, `allow_remote_judge: true` in the committed `.sc/plan-anchor/settings.yaml`; without both, the skill refuses and sends nothing. You answer once per repository; agents never write the setting. The script redacts the live key and bearer tokens from every emitted value and never writes credentials to run files.
+> **This skill requires Jev. Data leaves the machine only when you say so.** Capture rubric checks, question tuning, fixture checks, gate runs and record traces send scoped text to `api.typesafe.ai`. They require a TypeSafe credential (`TYPESAFE_API_KEY` or the documented platform credential store) and your recorded consent, `allow_remote_judge: true` in the committed `.sc/plan-anchor/settings.yaml`; without both, the skill refuses and sends nothing. You answer once per repository; agents never write the setting. The script redacts the live key and bearer tokens from every emitted value and never records credentials with a run.
 
 ## The problem
 
@@ -44,7 +44,7 @@ Commands: `change_report.py`. Reference: `references/change-report.md`.
 
 ### Batch and offline operation
 
-`batch` and `bead-batch` run many Jev requests from a JSONL stream or from beads × an anchor's question bead, logged one result line per request. Fixture answers (`--answers-file`) and `--dry-run` exercise the whole pipeline offline, so CI can gate on the JSON outcome (`data.summary.pass`) without a key; a nonzero exit is reserved for tool failure.
+`batch` and `bead-batch` run many Jev requests from a JSONL stream or from beads × an anchor's question bead, one result line per request. Fixture answers (`--answers-file`) and `--dry-run` exercise the whole pipeline offline, so CI can gate on the JSON outcome (`data.summary.pass`) without a key; a nonzero exit is reserved for tool failure.
 Commands: `batch`, `bead-batch`, plus `--dry-run` and `--answers-file` on the judging commands. Reference: `references/jev-api.md`.
 
 The design is documented in [docs/design/architecture-and-call-graphs.md](docs/design/architecture-and-call-graphs.md) and [docs/design/data-model-and-gating.md](docs/design/data-model-and-gating.md). The original PRD is [docs/plan-anchor-prd.md](docs/plan-anchor-prd.md). Not for: general code review, style review, or plan hardening without anchors; it composes with plan-hardening workflows rather than replacing them.
@@ -85,9 +85,9 @@ Hermes distribution is likewise deferred; it has no marketplace manifest and thi
 
 | Need | For | Notes |
 | --- | --- | --- |
-| `python3` 3.11+ | everything | Scripts are standard-library only except `anchor_tracker.py` and `plan_anchor_settings.py` (PyYAML) and live `jev_judge.py` calls (`sc-decidr`) |
+| `python3` 3.11+ | everything | Scripts are standard-library only except `anchor_tracker.py` and `plan_anchor_settings.py` (PyYAML) and `jev_judge.py` (`sc-decidr`) |
 | `sc-compose` CLI 1.10.1+ | tuning and report rendering | Install the [release binary](https://github.com/randlee/sc-compose/releases) with the commands in the installed reference; the PyPI wheel does not install this command |
-| `sc-decidr` wheel | live Jev calls | Install the exact `SC_DECIDR_VERSION` recorded in the installed `scripts/decidr_client.py` from [PyPI](https://pypi.org/project/sc-decidr/) (`python3 -m pip install "sc-decidr==<SC_DECIDR_VERSION>"`); pip selects the platform wheel, and offline commands do not import it |
+| `sc-decidr` wheel | the installer and every `jev_judge.py` command | `python3 -m pip install "sc-decidr>=0.6.1,<0.7"` from [PyPI](https://pypi.org/project/sc-decidr/); the installer renders `scripts/decidr_client.py` from it |
 | PyYAML 5.1+ | anchor tracker selection, live Jev calls | `python3 -m pip install pyyaml`; reads `.sc/plan-anchor/settings.yaml` |
 | `br` ([beads_rust](https://github.com/Dicklesworthstone/beads_rust)) 0.7.x, or `bd` ([beads](https://github.com/steveyegge/beads)) 1.x with an existing Dolt-backed `.beads/` | the bead tree and reading beads | `anchor_tracker.py resolve` selects one (see installation-and-troubleshooting); agents use it read-only; the skill creates anchor beads and posts comments from the main session |
 | `TYPESAFE_API_KEY` or a platform credential | the Jev-backed workflow | The environment key wins; a local interactive host may otherwise use the documented macOS Keychain, Windows Credential Manager, or Linux Secret Service entry. Cloud and remote agents use platform secrets; never commit a key. |
@@ -155,10 +155,10 @@ python3 $S judge --anchors $A --gate plan --all --item-id bd-42 --item-file /tmp
 
 # run the planning gate for a bead (needs the key and `allow_remote_judge: true`), then read the report
 python3 $S judge --anchors $A --gate plan --all --item-id bd-42 --item-file /tmp/bd-42.txt
-python3 $S report --run $P/anchor-runs/<run>.json --format md
+python3 $S report --run <run_id> --format md
 
 # coverage across all judged beads
-python3 $S coverage --runs $P/anchor-runs --gate plan --format md
+python3 $S coverage --project <phase> --gate plan --format md
 ```
 
 In a Claude Code, Codex, or Cursor session the installed skill does this for you: say "anchor this" or "lock this" while planning, then "run the planning gate on the sprint 2 beads" or "review sprint 2 against the anchors". Claude Code invokes Sonnet gate agents and an Opus tuner from the install folder's `.claude/agents/`; Codex invokes Luna gate agents and a Sol tuner from `.codex/agents/`. Claude uses the Agent tool, never the Task tool. Cursor invokes Composer gate agents and a Grok-high tuner from `.cursor/agents/` through the Task tool, with no model override.
@@ -177,7 +177,7 @@ In a Claude Code, Codex, or Cursor session the installed skill does this for you
 | `not_applicable` | The anchor does not govern this item | Nothing | Nothing |
 | `excluded` | Not asked: the anchor's `exclude` list names this item, with a reason | Nothing | Nothing |
 
-Every run is stored in `anchor-runs/` so edits can be diffed against the last run. Coverage, counts and "satisfied anywhere" are computed from run files, never asked of Jev. Verdicts are gate outcomes, but before editing on one, the caller re-reads the exact text that was sent and says so in the report if Jev looks wrong.
+Every live run is recorded in plan-anchor's tables in the sc-agent session database, so edits can be diffed against the last run. Coverage, counts and "satisfied anywhere" are computed from those rows, never asked of Jev. Verdicts are gate outcomes, but before editing on one, the caller re-reads the exact text that was sent and says so in the report if Jev looks wrong.
 
 ### Trace classes
 
@@ -204,11 +204,11 @@ A duplicate statement (one obligation stated in two records) is always corrected
 | `set-beads` | Record the anchor tree's bead IDs |
 | `compose-item` | Turn tracker `show --json` output into the labelled item text the agents send |
 | `agent-preflight` | Canonicalize and confine agent-provided paths to the repository; validate IDs and PR numbers before any read or upload |
-| `judge` | One Jev request per anchor for one item at the plan or dev gate; gating; writes the run file. Exit 0 when the run completed (outcome in `data.summary.pass`), 2 fatal; the only exit codes are 0, 2 and 130 |
+| `judge` | One Jev request per anchor for one item at the plan or dev gate; gating; records the run. Exit 0 when the run completed (outcome in `data.summary.pass`), 2 fatal; the only exit codes are 0, 2 and 130 |
 | `check-fixtures` | Judge each anchor's pass and fail fixture sentences and confirm they land as expected |
 | `tournament` | Run and score a question tournament for one anchor; `data.accepted` |
 | `batch`, `bead-batch` | Low layer: JSONL requests in, one result line per (item, candidate, repeat) out; high layer: item beads × one anchor's question bead |
-| `trace` | Judge REQ/ADR/NFR records × locked anchors, then find duplicate statements; writes `trace-<UTC>.json` |
+| `trace` | Judge REQ/ADR/NFR records × locked anchors, then find duplicate statements; records the run |
 | `report`, `coverage`, `diff` | Render a run; anchors × items matrix; verdict and composed-item size changes between runs |
 
 `change_report.py` renders the change report, or with `--trace` the trace report, plus the Proposed fixes tab with `--proposals`.
@@ -246,13 +246,11 @@ plugins/sc-plan-anchor/
 Install the CLI from the Need table, then the test dependencies CI uses:
 
 ```bash
-SC_DECIDR_VERSION=$(sed -n 's/^sc_decidr_pin: //p' \
-  plugins/sc-plan-anchor/install/templates/skills/plan-anchoring/scripts/decidr_client.py.j2)
-python3 -m pip install "jsonschema>=4,<5" "pyyaml>=5.1" "sc-compose>=1.10.1" "sc-decidr==$SC_DECIDR_VERSION"
+python3 -m pip install "jsonschema>=4,<5" "pyyaml>=5.1" "sc-compose>=1.10.1" "sc-decidr>=0.6.1,<0.7"
 python3 -m unittest discover -s tests/sc-plan-anchor -v
 ```
 
-The development install reads `sc_decidr_pin` from the client template, the same source used by the dependency-floor CI installer. The dependency-floor CI job also runs without PyYAML and with `pyyaml==5.1`; the installer job requires the sc-compose Python wheel as well as its separate CLI.
+The sc-decidr range is `SC_DECIDR_SPEC` in `plugins/sc-plan-anchor/install.py`; the dependency-floor CI job installs its floor. The dependency-floor CI job also runs without PyYAML and with `pyyaml==5.1`; the installer job requires the sc-compose Python wheel as well as its separate CLI.
 
 Maintainer tests live outside the marketplace plugin so plugin consumers do not
 redistribute or inherit this repository's test suite. They use fixture answers

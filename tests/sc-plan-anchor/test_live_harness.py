@@ -20,7 +20,7 @@ class LiveHarnessSetupTests(unittest.TestCase):
             spec.loader.exec_module(module)
         outcomes = [module.jj.Ok({}), module.jj.Err(module.jj.ClientError("AUTH.CREDENTIALS", "timeout", data={"id": "secrets.keyring_timeout"}))]
         with mock.patch.dict(os.environ, {"PLAN_ANCHOR_INTEGRATION_KEY_VARIABLE": "TYPESAFE_API_KEY"}), \
-                mock.patch.object(module.jj, "call_jev", side_effect=outcomes):
+                mock.patch.object(module, "ask", side_effect=outcomes):
             for expected in ("default keychain: success", "default keychain: secrets.keyring_timeout"):
                 record = mock.Mock()
                 monkeypatch = mock.Mock()
@@ -31,12 +31,12 @@ class LiveHarnessSetupTests(unittest.TestCase):
             "AUTH.CREDENTIALS", "denied", data={"id": "secrets.keyring_read"}))
         with mock.patch.dict(os.environ, {"PLAN_ANCHOR_INTEGRATION_KEY_VARIABLE": "TYPESAFE_API_KEY"}), \
                 mock.patch.object(module, "secret_service_available", return_value=True), \
-                mock.patch.object(module.jj, "call_jev", return_value=keyring_read):
+                mock.patch.object(module, "ask", return_value=keyring_read):
             with self.assertRaises(AssertionError):
                 module.test_default_keychain_succeeds_or_times_out(Path("unused"), mock.Mock(), mock.Mock())
         with mock.patch.dict(os.environ, {"PLAN_ANCHOR_INTEGRATION_KEY_VARIABLE": "TYPESAFE_API_KEY"}), \
                 mock.patch.object(module, "secret_service_available", return_value=False), \
-                mock.patch.object(module.jj, "call_jev", return_value=keyring_read):
+                mock.patch.object(module, "ask", return_value=keyring_read):
             record = mock.Mock()
             module.test_default_keychain_succeeds_or_times_out(Path("unused"), mock.Mock(), record)
             self.assertEqual(
@@ -47,11 +47,11 @@ class LiveHarnessSetupTests(unittest.TestCase):
             "AUTH.CREDENTIALS", "missing data", data={"id": "secrets.keyring_miss"}))
         with mock.patch.dict(os.environ, {"PLAN_ANCHOR_INTEGRATION_KEY_VARIABLE": "TYPESAFE_API_KEY"}), \
                 mock.patch.object(module, "secret_service_available", return_value=False), \
-                mock.patch.object(module.jj, "call_jev", return_value=other_error):
+                mock.patch.object(module, "ask", return_value=other_error):
             with self.assertRaises(AssertionError):
                 module.test_default_keychain_succeeds_or_times_out(Path("unused"), mock.Mock(), mock.Mock())
 
-    def test_fixture_routes_both_current_client_calls_to_isolated_config(self):
+    def test_fixture_gives_the_wheel_its_own_home(self):
         path = Path(__file__).resolve().parents[1] / "integration" / "test_installed_wheel.py"
         spec = importlib.util.spec_from_file_location("controlled_live_harness", path)
         module = importlib.util.module_from_spec(spec)
@@ -60,22 +60,16 @@ class LiveHarnessSetupTests(unittest.TestCase):
                 mock.patch.dict(sys.modules, {"pytest": fake_pytest}):
             spec.loader.exec_module(module)
 
-        single, batch = mock.Mock(return_value="single"), mock.Mock(return_value="batch")
         with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
             stack.enter_context(mock.patch.dict(os.environ, {"PLAN_ANCHOR_INTEGRATION_WHEEL_VERSION": "test"}))
             stack.enter_context(mock.patch.object(module.importlib.metadata, "version", return_value="test"))
             stack.enter_context(mock.patch.object(module, "run_test_child"))
-            stack.enter_context(mock.patch.object(module.jj.decidr_client, "call_result", single))
-            stack.enter_context(mock.patch.object(module.jj.decidr_client, "call_batch_results", batch))
             monkeypatch = mock.Mock()
-            monkeypatch.setattr.side_effect = lambda target, name, value: stack.enter_context(mock.patch.object(target, name, value))
             root = Path(tmp)
             module.live(root, monkeypatch, mock.Mock())
-            self.assertEqual(module.jj.decidr_client.call_result("request", model="jev"), "single")
-            self.assertEqual(module.jj.decidr_client.call_batch_results(["request"], model="jev"), "batch")
-            single.assert_called_once_with("request", model="jev", config_dir=str(root / "wheel-config"))
-            batch.assert_called_once_with(["request"], model="jev", config_dir=str(root / "wheel-config"))
+            monkeypatch.setenv.assert_called_once_with("SC_AGENT_HOME", str(root / "sc-agent"))
             monkeypatch.chdir.assert_called_once_with(root)
+            self.assertTrue((root / "sc-agent" / "sc-agent.json").is_file())
 
 
 if __name__ == "__main__":

@@ -53,11 +53,11 @@ Before acting on a failing verdict, re-read the sent text (the composed item fil
 
 - Planning gate: comment on the judged planning bead:
   ```bash
-  python3 "$S" report --run <run.json> --format md > "$W/report.md" {% if tracker == "br" %}&& br comments add <bead> --file "$W/report.md"
+  python3 "$S" report --run <run_id> --format md > "$W/report.md" {% if tracker == "br" %}&& br comments add <bead> --file "$W/report.md"
 {% elif tracker == "bd" %}&& bd comment <bead> --file "$W/report.md"
 {% endif %}  ```
 - Development gate: comment on the sprint bead and, when there is a PR, on the PR, with the deterministic check outcomes beneath.
-- Both: the run JSON stays in `docs/plans/phase-<current>/anchor-runs/` (`$P/anchor-runs/`) and is committed with the plan.
+- Both: the run stays in plan-anchor's tables in the sc-agent session database; quote its `run_id`.
 
 The skill posts in the main session; the gate agents return JSON and never write to beads or PRs.
 

@@ -31,7 +31,7 @@ The overlap run's 6 ADRs were dropped because the live run split an ADR's decisi
 - **Lead-harmonized**: the lead merged the proposers' output and harmonized proposals that disagreed. Three proposers treated the paid-API key rule and the local-runner address rule differently (one kept a copy another deleted), so panels 1 and 2 replace five proposals, listed under "Dropped or merged by the lead", and panel 4 drops the statement panel 1 now covers. The proposers' other text is unedited. `wave-1-yellow-a` disputed Jev on three cells; those are listed under "Not proposed" with its reasons.
 - **Real git provenance**: `build-examples.py` reads each statement's history from the records' repository at the commit in `inputs/source.json`, the one the live trace read, 7 minutes before it ran. It fails if any of the 8 records' statements is not in the files at that commit. `--no-provenance` builds offline with no provenance; that build is a draft.
 
-The report is replayed offline from the fixture answers. So the generated trace shows `model_answered: fixture` and no session ids. The original Jev session ids are in the live trace, which is not checked in.
+The recorded answers are replayed by a server on 127.0.0.1, so no provider is called. The generated trace shows `model: replay`, `model_answered: fixture` and the session ids of the replay. The original Jev session ids are in the live trace, which is not checked in.
 
 ## Reproduce
 
@@ -39,4 +39,4 @@ The report is replayed offline from the fixture answers. So the generated trace 
 python3 scripts/build-examples.py
 ```
 
-This renders the installed scripts and runs `jev_judge.py trace` offline, then `change_report.py --trace --proposals`. It writes `report.html`, `report/`, `trace.json` and `record-trace.md` (the rendered reference the Duplicates rows link to) here. Those files are build artifacts, so they are gitignored. `pages.yml` rebuilds them at deploy, which keeps the deployed example in step with the current code. It needs the `sc-compose` CLI on PATH.
+This renders the installed scripts and runs `jev_judge.py trace` on the replayed answers, then `change_report.py --trace <run_id> --proposals`. It writes `report.html`, `report/`, `trace.json` and `record-trace.md` (the rendered reference the Duplicates rows link to) here. Those files are build artifacts, so they are gitignored. `pages.yml` rebuilds them at deploy, which keeps the deployed example in step with the current code. It needs the `sc-compose` CLI on PATH and the `sc-decidr` wheel.

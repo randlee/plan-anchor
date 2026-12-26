@@ -259,6 +259,7 @@ class RenderingTests(unittest.TestCase):
         expected |= {f"references/{p.name[:-len('.j2')]}" for p in (source / "references").iterdir()}
         expected |= {f"scripts/{p.name[:-len('.j2')]}" for p in (source / "scripts").iterdir()}
         self.assertEqual(len([r for r in expected if r.startswith("scripts/")]), 9)
+        expected.add(inst.CLIENT)  # rendered from the sc-decidr wheel's template
         self.assertEqual(set(self.package.rendered), expected)
         self.assertEqual(len([r for r in expected if r.startswith("references/")]), 26)
         self.assertEqual(sorted(self.package.agents), ["anchor-cleanup-proposer.md", "anchor-plan-review.md", "anchor-sprint-review.md", "anchor-tuning.md"])
@@ -811,6 +812,38 @@ class InstallTests(unittest.TestCase):
         self.assertIn("uv run", error.action)
         self.assertEqual(repo.snapshot(), {".beads/metadata.json": b'{"backend": "sqlite"}'})
 
+    def test_missing_or_unsupported_sc_decidr_is_typed_error_and_writes_nothing(self):
+        real = inst.metadata.version
+
+        def missing(name):
+            if name == "sc-decidr":
+                raise inst.metadata.PackageNotFoundError(name)
+            return real(name)
+
+        cases = [(missing, "not installed")]
+        cases += [(lambda name, found=found: found if name == "sc-decidr" else real(name), found) for found in ("0.4.1", "0.6.0", "0.7.0")]
+        for version, message in cases:
+            with self.subTest(message=message), mock.patch.object(inst.metadata, "version", side_effect=version):
+                repo = TempRepo(self, beads="sqlite")
+                error = self.refused(run_install(repo), "DEPENDENCY.SC_DECIDR")
+                self.assertIn(message, error.message)
+                self.assertIn(inst.SC_DECIDR_SPEC, error.action)
+                self.assertEqual(repo.snapshot(), {".beads/metadata.json": b'{"backend": "sqlite"}'})
+
+    def test_the_client_is_the_wheels_template_rendered_for_plan_anchor(self):
+        """The bytes the sc-compose CLI renders from the installed wheel, with plan-anchor's name and version."""
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root)
+        variables = {"client_name": "plan-anchor", "sitr": False, "tool_version": VERSION, "sc_decidr_version": inst.metadata.version("sc-decidr")}
+        (root / "vars.json").write_text(json.dumps(variables), encoding="utf-8")
+        template = inst.client_template()
+        _run_subprocess(["sc-compose", "render", "--root", str(template.parent), "--file", str(template), "--strict",
+                         "--var-file", str(root / "vars.json"), "--output", str(root / "client.py")], check=True, capture_output=True)
+        repo = TempRepo(self, beads="sqlite")
+        self.assertIsInstance(run_install(repo), inst.Ok)
+        installed = (repo.root / ".claude/skills/plan-anchoring" / inst.CLIENT).read_text(encoding="utf-8")
+        self.assertEqual(installed.rstrip("\n"), (root / "client.py").read_text(encoding="utf-8").rstrip("\n"))
+
     def test_cli_envelope_and_exit_codes(self):
         repo = TempRepo(self, beads="sqlite")
         out = io.StringIO()
@@ -1058,6 +1091,11 @@ class RealInstallTests(unittest.TestCase):
                         source = skill_src / "assets" / "triage" / f"{rel.rsplit('/', 1)[1]}.j2"
                     elif kind == "agents":
                         source = TEMPLATES / "agents" / f"{rest}.j2"
+                    elif rest.split("/", 1)[1] == inst.CLIENT:
+                        source = inst.client_template()
+                        self.assertTrue(source.is_file(), source)
+                        checked += 1
+                        continue
                     else:
                         source = skill_src / f"{rest.split('/', 1)[1]}.j2"
                     if rest in VERBATIM_MD_PY:
@@ -1065,7 +1103,7 @@ class RealInstallTests(unittest.TestCase):
                     self.assertTrue(source.is_file(), source)
                     self.assertTrue(inst.is_install_template(source), source)
                     checked += 1
-            self.assertEqual(checked, 3 * (4 + 5 + 26 + 9) + 1)  # + the seeded triage README
+            self.assertEqual(checked, 3 * (4 + 5 + 26 + 9 + 1) + 1)  # + the seeded triage README
 
     def test_switching_trackers_equals_a_fresh_install(self):
         for first, second in (("br", "bd"), ("bd", "br")):

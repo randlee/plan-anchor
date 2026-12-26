@@ -39,6 +39,30 @@ class OfflineNetworkTests(unittest.TestCase):
                         with self.assertRaisesRegex(self.blocked, r"other\.invalid"):
                             send(request, base_url="https://other.invalid/v1")
 
+    def test_native_run_requires_named_context_and_rejects_other_endpoints(self):
+        from sc_agent import decidr
+        from offline_network import allow_test_loopback
+
+        with self.assertRaisesRegex(self.blocked, "native Run without a named test context"):
+            decidr.Run(tool="test", agent_role="test")
+        with allow_test_loopback(self.id(), 12345):
+            for endpoint in ("https://api.typesafe.ai/v1", "http://127.0.0.1:12346/v1",
+                             "http://127.0.0.1:12345/other"):
+                with self.subTest(endpoint=endpoint), self.assertRaises(self.blocked):
+                    decidr.Run(tool="test", agent_role="test", base_url=endpoint)
+
+    def test_grandchild_rejects_remote_and_other_loopback_ports(self):
+        env = dict(os.environ, PLAN_ANCHOR_TEST_LOOPBACK_ID=self.id(),
+                   PLAN_ANCHOR_TEST_LOOPBACK_PORT="12345")
+        for endpoint in ("https://other.invalid/v1", "http://127.0.0.1:12346/v1"):
+            with self.subTest(endpoint=endpoint):
+                program = ("from sc_agent import decidr; "
+                           f"decidr.Run(tool=\"test\", agent_role=\"test\", base_url={endpoint!r})")
+                proc = run_test_child([sys.executable, "-c", program], env=env,
+                                      capture_output=True, text=True)
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertIn("offline_network.NetworkBlocked", proc.stderr)
+
     def test_isolated_installer_child_also_blocks_network(self):
         with tempfile.TemporaryDirectory() as directory:
             script = Path(directory) / "probe.py"

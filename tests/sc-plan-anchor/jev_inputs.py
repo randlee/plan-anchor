@@ -61,14 +61,20 @@ BATCH_LINES = [request_line("s1", "We copy the legacy crates.", ("cur", PLAN_QS[
 
 
 def wheel_line(line, *, position=0, sends=1):
-    """Add ResultLine envelope fields to a controlled legacy fixture."""
+    """The wheel's result envelope for a controlled ``response`` or ``error``."""
     value = json.loads(line) if isinstance(line, str) else dict(line)
     value.setdefault("session_id", "01ARZ3NDEKTSV4RRFFQ69G5FAV")
     value.setdefault("position", position)
     value.setdefault("digests", {})
     value.setdefault("sends", value.get("error", {}).get("attempts", sends))
-    from sc_decidr_test_double import envelope
-    return envelope(value)
+    if value.get("error") is not None:
+        detail = dict(value["error"])
+        detail.setdefault("attempts", value["sends"])
+        return {"ok": False, "error": detail, "index": value["position"]}
+    body = dict(value.get("response", {}))
+    body.setdefault("answers", {})
+    body.update(attempts=value["sends"], session_id=value["session_id"], question_digests=value["digests"])
+    return {"ok": True, "value": body, "index": value["position"]}
 
 
 def context_overflow_line(*, sends=1, position=0):

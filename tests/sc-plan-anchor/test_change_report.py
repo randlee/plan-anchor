@@ -20,9 +20,11 @@ import tempfile
 import unittest
 import xml.dom.minidom
 
+from jev_test_support import JevTestCase, core_run  # noqa: E402
 from layout_support import PLUGIN, SCRIPTS, SKILL_SRC, TEST_TRACKER  # noqa: E402
 
 sys.path.insert(0, str(SCRIPTS))
+import anchor_store  # noqa: E402
 import change_report as cr  # noqa: E402
 
 HAS_YAML = importlib.util.find_spec("yaml") is not None
@@ -50,7 +52,7 @@ def drift_doc():
     }
 
 
-class DiffTests(unittest.TestCase):
+class DiffTests(JevTestCase):
     def test_word_diff_escapes_text_and_marks_changes(self):
         out = cr.word_diff("keep <b>old</b> tail", "keep <b>new</b> tail & more")
         self.assertNotIn("<b>", out)
@@ -76,7 +78,7 @@ class DiffTests(unittest.TestCase):
         self.assertIsNone(cr.when("yesterday"))
 
 
-class DriftSchemaTests(unittest.TestCase):
+class DriftSchemaTests(JevTestCase):
     def test_valid_review_has_no_problems(self):
         self.assertEqual(cr.drift_problems(drift_doc()), [])
 
@@ -129,12 +131,20 @@ def anchor(aid, status="locked", statement="The runtime crates are copied from t
     return rec
 
 
-def run_record(item, created, passed, counts, failing=(), excluded=(), source=""):
-    return {"schema": "plan-anchoring/run/1", "run_id": f"plan-{created}-{item}", "gate": "plan",
-            "created_at": created, "item": {"id": item, "title": f"Title {item}", "source": source},
-            "dry_run": False, "fixture": False, "results": [],
-            "summary": {"counts": counts, "failing": list(failing), "pass": passed,
-                        "excluded": [{"anchor_id": a, "reason": r} for a, r in excluded]}}
+def record_run(item, passed, counts, failing=(), excluded=(), source="", *, gate="plan", project="phase-a", repo="github.com/acme/widget"):
+    """One finished `judge` run in the session database, as judge records it."""
+    summary = {"gate": gate, "created_at": "2026-10-10T00:00:00+00:00", "item": {"id": item, "title": f"Title {item}", "source": source},
+               "summary": {"counts": counts, "failing": list(failing), "pass": passed,
+                           "excluded": [{"anchor_id": a, "reason": r} for a, r in excluded]}}
+    results = [{"gate": gate, "item_id": item, "repeat": 1, "verdict": verdict} for verdict, n in counts.items() for _ in range(n)]
+    record_run.count += 1
+    run = anchor_store.RunRecord(f"run-{record_run.count}", repo, project, results, summary)
+    core_run(run.run_id)
+    stored = anchor_store.insert_run(anchor_store.open_tables().value, run, "complete")
+    assert isinstance(stored, anchor_store.Ok), stored
+
+
+record_run.count = 0
 
 
 ITEM_BEFORE = {"id": "ex-1", "title": "Sprint 1: copy", "description": "Copy <crates>.",
@@ -151,7 +161,7 @@ class Project:
         test.addCleanup(td.cleanup)
         self.root = Path(td.name).resolve() / "repo"
         self.plan = self.root / "docs" / "plans" / "phase-a"
-        (self.plan / "anchor-runs").mkdir(parents=True)
+        self.plan.mkdir(parents=True)
         self.out = Path(td.name).resolve() / "out"
         self.git("init", "-q")
         self.git("config", "user.email", "t@example.com")
@@ -187,17 +197,13 @@ class Project:
             (self.root / ".beads" / "issues.jsonl").write_text(json.dumps(ITEM_NOW) + "\n", encoding="utf-8")
         self.git("add", "-A")
         self.git("commit", "-q", "-m", "round", env_date="2026-10-12T00:00:00Z")
-        runs = [run_record("ex-1", "2026-10-10T00:00:00+00:00", False, {"satisfied": 1, "underspecified": 1}, ["ANC-001"]),
-                run_record("ex-1", "2026-10-11T00:00:00+00:00", True, {"satisfied": 2}),
-                run_record("ex-2", "2026-10-10T00:00:01+00:00", False, {"contradicted": 1, "not_applicable": 1},
-                           ["ANC-001"], source=str(item_file)),
-                run_record("ex-2", "2026-10-11T00:00:01+00:00", True, {"not_applicable": 1, "excluded": 1},
-                           excluded=[("ANC-001", "Sprint 2 writes no runtime crate.")], source=str(item_file))]
-        for n, run in enumerate(runs):
-            (self.plan / "anchor-runs" / f"plan-2026101{n}T000000Z-{run['item']['id']}.json").write_text(json.dumps(run))
-        dry = run_record("ex-1", "2026-10-12T00:00:00+00:00", False, {"satisfied": 0})
-        dry["dry_run"] = True
-        (self.plan / "anchor-runs" / "plan-20261012T000000Z-ex-1.json").write_text(json.dumps(dry))
+        record_run("ex-1", False, {"satisfied": 1, "underspecified": 1}, ["ANC-001"])
+        record_run("ex-2", False, {"contradicted": 1, "not_applicable": 1}, ["ANC-001"], source=str(item_file))
+        record_run("ex-1", True, {"satisfied": 2})
+        record_run("ex-2", True, {"not_applicable": 1, "excluded": 1},
+                   excluded=[("ANC-001", "Sprint 2 writes no runtime crate.")], source=str(item_file))
+        record_run("ex-1", False, {"satisfied": 0}, gate="dev")
+        record_run("ex-1", False, {"satisfied": 0}, project="phase-b")
         self.calls = []
 
     def git(self, *argv, env_date=None):
@@ -244,7 +250,37 @@ class Project:
 
 
 @unittest.skipUnless(HAS_GIT and HAS_SC_COMPOSE and HAS_YAML, "needs git, the sc-compose CLI and PyYAML")
-class EndToEndTests(unittest.TestCase):
+class EndToEndTests(JevTestCase):
+    def test_a_phase_with_runs_in_two_repositories_needs_repo(self):
+        project = Project(self)
+        record_run("ex-9", True, {"satisfied": 1}, repo="github.com/acme/other")
+        code, out = project.main("--name", "mixed")
+        self.assertEqual((code, out["error"]["code"]), (2, "VALIDATION.INPUT"), out)
+        self.assertIn("github.com/acme/other, github.com/acme/widget", out["error"]["message"])
+        code, out = project.main("--name", "one", "--repo", "github.com/acme/other")
+        self.assertEqual((code, out["data"]["items"]), (0, 1), out)
+
+    def test_a_phase_guessed_from_the_folder_without_runs_is_refused(self):
+        project = Project(self)
+        doc = json.loads(project.anchors.read_text(encoding="utf-8"))
+        other = project.plan.parent / "folder-x"
+        other.mkdir()
+        with self.subTest("a plan without runs yet"):
+            project.anchors.write_text(json.dumps({**doc, "plan": "phase-new"}), encoding="utf-8")
+            code, out = project.main("--name", "new", "--plan-dir", str(other))
+            self.assertEqual((code, out["data"]["items"]), (0, 0), out)
+        del doc["plan"]
+        project.anchors.write_text(json.dumps(doc), encoding="utf-8")
+        with self.subTest("the folder is the phase"):
+            code, out = project.main("--name", "folder")
+            self.assertEqual((code, out["data"]["items"]), (0, 2), out)
+        with self.subTest("the folder is not the phase"):
+            code, out = project.main("--name", "guess", "--plan-dir", str(other))
+            self.assertEqual((code, out["success"], out["error"]["code"]), (2, False, "RUNS.NONE"), out)
+            self.assertIn("'folder-x'", out["error"]["message"])
+            self.assertIn("Add `plan`", out["error"]["suggested_action"])
+            self.assertFalse((project.out / "guess.html").exists())
+
     def render(self, settings=None, drift=True):
         project = Project(self, settings)
         extra = ["--tuning-result", str(project.tuning()),
@@ -272,7 +308,7 @@ class EndToEndTests(unittest.TestCase):
             self.assertIn(Path(panel).read_text(encoding="utf-8"), page)
         items = {i["id"]: i for i in model["items"]}
         ex1, ex2 = items["ex-1"], items["ex-2"]
-        self.assertEqual((ex1["first"]["score"], ex1["last"]["score"], ex1["runs"]), ("1/2", "2/2", 2))  # dry run skipped
+        self.assertEqual((ex1["first"]["score"], ex1["last"]["score"], ex1["runs"]), ("1/2", "2/2", 2))  # the other gate and phase skipped
         self.assertEqual((ex1["first"]["status"], ex1["last"]["status"]), ("fail", "pass"))
         self.assertEqual(ex1["text_source"], cr.TRACKER)
         self.assertEqual([c["field"] for c in ex1["changes"]], ["acceptance_criteria"])
@@ -335,7 +371,7 @@ class EndToEndTests(unittest.TestCase):
         self.assertIn("no plan run found for item ex-9", out["data"]["warnings"])
 
 
-class InputErrorTests(unittest.TestCase):
+class InputErrorTests(JevTestCase):
     def test_missing_anchors_file_is_script_io(self):
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
@@ -353,8 +389,9 @@ class InputErrorTests(unittest.TestCase):
 
 
 @unittest.skipUnless(HAS_YAML, "PyYAML is not installed")
-class IssueUrlSettingTests(unittest.TestCase):
+class IssueUrlSettingTests(JevTestCase):
     def setUp(self):
+        super().setUp()
         import plan_anchor_settings
 
         self.s = plan_anchor_settings

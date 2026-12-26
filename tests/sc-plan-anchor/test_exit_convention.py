@@ -20,10 +20,11 @@ import tempfile
 import unittest
 from unittest import mock
 
-from test_jev_judge import QUOTE, STATEMENT, anchor, jj, plan_answers, record, rubric_answers
+from test_jev_judge import QUOTE, STATEMENT, anchor, jj, make_run, plan_answers, record, rubric_answers
 
 ROOT = Path(__file__).resolve().parents[2]
 PLUGIN = ROOT / "plugins" / "sc-plan-anchor"
+from jev_test_support import JevTestCase, LOOPBACK  # noqa: E402
 from layout_support import SCRIPTS  # noqa: E402 - the scripts as installed for one tracker
 JJ = SCRIPTS / "jev_judge.py"
 ERROR_KEYS = {"code", "message", "recoverable", "suggested_action"}
@@ -31,7 +32,7 @@ ITEM = "The runtime crates are not mentioned anywhere in this sprint; it only ad
 
 
 def clean_env():
-    keep = ("PATH", "HOME", "SYSTEMROOT", "TMPDIR", "TEMP", "TMP", "PYTHONPATH")
+    keep = ("PATH", "HOME", "SC_AGENT_HOME", "FAKE_KEY", "SYSTEMROOT", "TMPDIR", "TEMP", "TMP", "PYTHONPATH")
     # An explicitly empty environment key fails closed before native-store fallback.
     environment = {k: os.environ[k] for k in keep if k in os.environ}
     test_support = str(Path(__file__).resolve().parent)
@@ -39,8 +40,9 @@ def clean_env():
     return {**environment, "TYPESAFE_API_KEY": ""}
 
 
-class ConventionCase(unittest.TestCase):
+class ConventionCase(JevTestCase):
     def setUp(self):
+        super().setUp()
         self.td = tempfile.TemporaryDirectory()
         self.d = Path(self.td.name).resolve()
         self.addCleanup(self.td.cleanup)
@@ -81,11 +83,8 @@ class ConventionCase(unittest.TestCase):
     def failed_judge_through_client_seam(self, *argv):
         """Exercise the consumer with a typed wheel auth result and no provider or keyring access."""
         output = io.StringIO()
-        auth = json.dumps({"error": {"id": "auth.credentials", "category": "auth", "message": "missing key", "attempts": 0}})
         with mock.patch.dict(os.environ, clean_env(), clear=True), \
                 mock.patch.object(jj.decidr_client, "remote_preflight", return_value={"ok": True, "value": None}), \
-                mock.patch("sc_agent.Cancel", return_value=mock.Mock()), \
-                mock.patch("sc_agent.send", return_value=__import__("sc_decidr_test_double").envelope(auth)), \
                 contextlib.redirect_stdout(output):
             code = jj.main(list(argv))
         return code, json.loads(output.getvalue())
@@ -138,19 +137,18 @@ class JevJudgeNegativeOutcomes(ConventionCase):
                         "--statement", "The crates are probably copied from the legacy repo.")
         self.assertEqual((data["updated"], data["refused"]["code"]), (False, "ANCHOR.LINT"))
 
-    def judge(self, answers, out):
-        return self.ran(JJ, "judge", "--anchors", self.anchors(anchor()), "--gate", "plan", "--all", "--item-id", "bd-1",
-                        "--item-file", self.put("item.txt", ITEM), "--answers-file", self.put("answers.json", {"*": answers}),
-                        "--out", str(self.d / out))
+    def test_judge(self):
+        for answers, passes in ((plan_answers(), True), (plan_answers(comp="no"), False)):
+            data = self.ran(JJ, "judge", "--anchors", self.anchors(anchor()), "--gate", "plan", "--all", "--item-id", "bd-1",
+                            "--item-file", self.put("item.txt", ITEM), "--answers-file", self.put("answers.json", {"*": answers}))
+            self.assertIs(data["summary"]["pass"], passes)
 
-    def test_judge_report_coverage_diff(self):
-        passing = self.judge(plan_answers(), "runs/pass.json")
-        self.assertIs(passing["summary"]["pass"], True)
-        failing = self.judge(plan_answers(comp="no"), "next/fail.json")
-        self.assertIs(failing["summary"]["pass"], False)
-        self.assertIs(self.ran(JJ, "report", "--run", str(self.d / "next/fail.json"))["pass"], False)
-        self.assertEqual(self.ran(JJ, "coverage", "--runs", str(self.d / "next"))["uncovered_anchors"], ["ANC-001"])
-        data = self.ran(JJ, "diff", "--prev", str(self.d / "runs/pass.json"), "--next", str(self.d / "next/fail.json"))
+    def test_report_coverage_diff(self):
+        make_run("passing", "plan", "bd-1", {"ANC-001": "satisfied"}, project="phase-a")
+        make_run("failing", "plan", "bd-1", {"ANC-001": "not_addressed"}, project="phase-b")
+        self.assertIs(self.ran(JJ, "report", "--run", "failing")["pass"], False)
+        self.assertEqual(self.ran(JJ, "coverage", "--project", "phase-b")["uncovered_anchors"], ["ANC-001"])
+        data = self.ran(JJ, "diff", "--prev", "passing", "--next", "failing")
         self.assertIs(data["pass_after"], False)
         self.assertTrue(data["pass_to_fail"])
 
@@ -158,7 +156,7 @@ class JevJudgeNegativeOutcomes(ConventionCase):
         path = self.anchors(anchor(fixtures={"pass": ["We copy the legacy runtime crates."],
                                              "fail": ["We write the runtime crates from scratch."]}))
         data = self.ran(JJ, "check-fixtures", "--anchors", path, "--gate", "plan", "--all",
-                        "--answers-file", self.put("a.json", {"*": plan_answers()}), "--run-dir", str(self.d / "runs"))
+                        "--answers-file", self.put("a.json", {"*": plan_answers()}))
         self.assertEqual((data["pass"], data["mismatches"]), (False, ["ANC-001:fail:1"]))
 
 
@@ -188,16 +186,15 @@ class JevJudgeErrors(ConventionCase):
                        "--item-file", self.put("item.txt", ITEM)], "AUTH.CREDENTIALS"),  # no key in clean_env()
             "check-fixtures": (["check-fixtures", "--anchors", path, "--gate", "plan", "--all", "--dry-run"], "FIXTURE.NONE"),
             "report": (["report", "--run", missing], None),
-            "coverage": (["coverage", "--runs", str(self.d / "empty")], None),
+            "coverage": (["coverage", "--project", "nowhere"], None),
             "diff": (["diff", "--prev", missing, "--next", missing], None),
             "trace": (["trace", "--anchors", path, "--index", missing, "--dry-run"], "INPUT.MISSING"),
-            "batch": (["batch", "--input", missing, "--run-dir", str(self.d / "runs")], "INPUT.MISSING"),
+            "batch": (["batch", "--input", missing], "INPUT.MISSING"),
             "bead-batch": (["bead-batch", "--anchors", missing, "--gate", "plan", "--anchor", "ANC-001", "--item", "bd-1",
                             "--emit", "--repository-root", str(self.d / "nowhere")], None),
             "tournament": (["tournament", "--request", missing, "--oracle", missing, "--candidates", missing,
                             "--out", str(self.d / "t")], None),
         }
-        (self.d / "empty").mkdir()
         listed = re.search(r"\{([a-z,-]+)\}", run_test_child([sys.executable, str(JJ), "-h"], capture_output=True,
                                                             text=True, encoding="utf-8").stdout).group(1).split(",")
         self.assertEqual(sorted(cases), sorted(listed), "every subcommand needs an error-path case")
@@ -224,7 +221,9 @@ class JevJudgeErrors(ConventionCase):
             self.skipTest("the consent check reads settings.yaml with PyYAML")
         run_test_child(["git", "init", "-q", str(self.d)], check=True)
         # a dummy key only gets past the credential check; consent is absent, so nothing is sent
-        proc = run_test_child([sys.executable, str(JJ), *argv], cwd=str(self.d), env=dict(clean_env(), TYPESAFE_API_KEY="sk-test-never-sent"),
+        proc = run_test_child([sys.executable, str(JJ), *argv], cwd=str(self.d), env=dict(clean_env(), TYPESAFE_API_KEY="sk-test-never-sent",
+                                       PLAN_ANCHOR_TEST_LOOPBACK_ID=self.id(),
+                                       PLAN_ANCHOR_TEST_LOOPBACK_PORT=str(LOOPBACK.server.server_address[1])),
                               capture_output=True, text=True, encoding="utf-8")
         out = json.loads(proc.stdout)
         self.assertEqual((proc.returncode, out["success"], out["error"]["code"]), (2, False, "POLICY.REMOTE_JUDGE_DISABLED"), out)
@@ -269,7 +268,7 @@ SHIPPED_TEXT = ("*.md", "*.j2", "*.yaml", "*.json")
 EXIT_ONE = re.compile(r"\bexit(?:s|ed|ing)?\s+(?:code\s+|status\s+)?1\b|\bexit\s+\$\?", re.IGNORECASE)
 
 
-class NoExitOneInShippedText(unittest.TestCase):
+class NoExitOneInShippedText(JevTestCase):
     def test_no_prompt_or_reference_says_exit_1(self):
         files = [ROOT / "README.md"]
         for pattern in SHIPPED_TEXT:

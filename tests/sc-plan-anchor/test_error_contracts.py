@@ -5,7 +5,7 @@ every case asserts the exact JSON envelope (code, message, recoverable,
 suggested_action, data) and exit code a caller sees. The shared client seam is
 driven with controlled native results; no provider, keyring or network is touched.
 """
-from jev_test_support import wheel_line, context_overflow_line
+from jev_test_support import JevTestCase, test_environment, wheel_line
 import contextlib
 import hashlib
 import io
@@ -25,6 +25,7 @@ SCRIPT_IN_WORKSPACE = ".claude/skills/plan-anchoring/scripts/jev_judge.py"  # in
 sys.path.insert(0, str(SCRIPTS))
 import anchor_runner_contract as rc  # noqa: E402
 import jev_judge as jj  # noqa: E402
+from test_jev_judge import make_run  # noqa: E402
 
 STATEMENT = "The runtime crates are created by copying the legacy repo's runtime crates and deleting the legacy-specific modules; no runtime crate is written from scratch."
 QUOTE = "copy the libraries from the legacy repo as the starting point and remove the legacy-specific code"
@@ -58,13 +59,6 @@ def record(*anchors):
     return {"schema": "plan-anchoring/anchors/1", "plan": "phase-a", "intent_ref": "intent.md", "anchors": list(anchors)}
 
 
-def run_file(gate="plan", item="ex-42", results=None):
-    return {"schema": "plan-anchoring/run/1", "run_id": f"{gate}-x", "gate": gate, "created_at": "2026-10-10T00:00:00+00:00",
-            "item": {"id": item, "title": "", "chars": 1}, "threshold": 0.6, "dry_run": False,
-            "results": results if results is not None else [{"anchor_id": "ANC-001", "verdict": "satisfied"}],
-            "summary": {"pass": True}}
-
-
 class Workspace:
     """A temporary working directory holding the given files; paths in argv are relative to it."""
 
@@ -93,13 +87,9 @@ class Workspace:
 
 def call_main(main, argv, *, env=None, stdin=None, client_calls=None):
     buf = io.StringIO()
-    environment = {"PATH": os.environ.get("PATH", ""), **(env or {})}
-    missing = (json.dumps({"sends": 0, "error": {"id": "auth.credentials", "category": "auth", "message": "missing key", "attempts": 0}}),
-               "AUTH.CREDENTIALS")
-    with mock.patch.dict(os.environ, environment, clear=True), contextlib.redirect_stdout(buf), \
-            mock.patch("sc_agent.Cancel", return_value=mock.Mock()), \
-            mock.patch("sc_agent.send", side_effect=[line for line, _ in client_calls] if client_calls is not None else None,
-                              return_value=__import__("sc_decidr_test_double").envelope(missing[0])), \
+    environment = {**test_environment(os.environ["HOME"]), **(env or {})}
+    replies = mock.patch("jev_test_support.reply", side_effect=[line for line, _ in client_calls]) if client_calls else contextlib.nullcontext()
+    with mock.patch.dict(os.environ, environment, clear=True), contextlib.redirect_stdout(buf), replies, \
             mock.patch.object(sys, "stdin", io.StringIO(stdin or "")):
         code = main(argv)
     return code, json.loads(buf.getvalue())
@@ -108,7 +98,7 @@ def call_main(main, argv, *, env=None, stdin=None, client_calls=None):
 LIVE = {"TYPESAFE_API_KEY": "sk-test-0001"}
 LOCKED = record(anchor())
 ITEM = "Sprint 2 copies the legacy runtime crates.\n"
-JUDGE = ["judge", "--anchors", "anchors.json", "--gate", "plan", "--all", "--item-id", "ex-42", "--item-file", "item.txt", "--run-dir", "runs"]
+JUDGE = ["judge", "--anchors", "anchors.json", "--gate", "plan", "--all", "--item-id", "ex-42", "--item-file", "item.txt"]
 ADD = ["add", "--anchors", "anchors.json", "--stated-at", "2026-10-09"]
 
 # name: (argv, files, env, stdin, exit code, expected error object or None, expected data)
@@ -192,17 +182,17 @@ JEV_CASES = {
     "fixture_none": (["check-fixtures", "--anchors", "anchors.json", "--gate", "plan", "--all", "--dry-run"], {"anchors.json": LOCKED}, {}, None, 2,
                      {"code": "FIXTURE.NONE", "message": "no fixture sentences recorded on the selected anchors", "recoverable": False,
                       "suggested_action": "Add fixtures with `update --id ANC-NNN --fixture-pass ... --fixture-fail ...`."}, None),
-    "runs_none": (["coverage", "--runs", "runs"], {"runs/x.txt": "x"}, {}, None, 2,
-                  {"code": "RUNS.NONE", "message": "no run files found", "recoverable": False,
-                   "suggested_action": "Run `judge` first, or check the --runs path."}, None),
-    "runs_mismatch_gate": (["diff", "--prev", "p.json", "--next", "n.json"], {"p.json": run_file(), "n.json": run_file(gate="dev")}, {}, None, 2,
+    "runs_none": (["coverage", "--project", "phase-without-runs"], {}, {}, None, 2,
+                  {"code": "RUNS.NONE", "message": "no finished judge run found", "recoverable": False,
+                   "suggested_action": "Run `judge` first, or check --project and --repo."}, None),
+    "runs_none_by_id": (["report", "--run", "nope"], {}, {}, None, 2,
+                        {"code": "RUNS.NONE", "message": "no finished `judge` run 'nope'", "recoverable": False,
+                         "suggested_action": "Pass the run_id that `judge` printed. An interrupted run has no verdicts."}, None),
+    "runs_mismatch_gate": (["diff", "--prev", "plan-run", "--next", "dev-run"], {}, {}, None, 2,
                            {"code": "RUNS.MISMATCH", "message": "runs are for different gates", "recoverable": False, "suggested_action": ""}, None),
-    "runs_mismatch_item": (["diff", "--prev", "p.json", "--next", "n.json"], {"p.json": run_file(), "n.json": run_file(item="ex-9")}, {}, None, 2,
+    "runs_mismatch_item": (["diff", "--prev", "plan-run", "--next", "other-item"], {}, {}, None, 2,
                            {"code": "RUNS.MISMATCH", "message": "runs are for different items (ex-42 vs ex-9)", "recoverable": False,
                             "suggested_action": "Diff two runs of the same bead or sprint."}, None),
-    "script_internal": (["coverage", "--runs", "runs"], {"runs/a.json": run_file(results=[{"verdict": "x"}])}, {}, None, 2,
-                        {"code": "SCRIPT.INTERNAL", "message": "KeyError: 'anchor_id'", "recoverable": False,
-                         "suggested_action": "Report this with the command line; check the JSON inputs against references/anchor-document.md."}, None),
 }
 
 
@@ -249,8 +239,11 @@ REFUSAL_CASES = {
 }
 
 
-class JevJudgeErrorContracts(unittest.TestCase):
+class JevJudgeErrorContracts(JevTestCase):
     def test_every_offline_error_code_keeps_its_exact_envelope(self):
+        make_run("plan-run", "plan", "ex-42", {"ANC-001": "satisfied"})
+        make_run("dev-run", "dev", "ex-42", {"ANC-001": "satisfied"})
+        make_run("other-item", "plan", "ex-9", {"ANC-001": "satisfied"})
         for name, (argv, files, env, stdin, exit_code, error, data) in JEV_CASES.items():
             with self.subTest(name), Workspace(files):
                 # Auth-envelope cases control consent; real consent/settings cases remain separate.
@@ -289,7 +282,6 @@ class JevJudgeErrorContracts(unittest.TestCase):
         argv, files, env, stdin, _, _, _ = JEV_CASES["fixture_missing"]
         with Workspace(files):
             code, out = call_main(jj.main, list(argv), env=env)
-            on_disk = json.loads(Path(out["data"]["run_path"]).read_text(encoding="utf-8"))
         action = "Add an entry for ANC-001 (or '*') to the answers file."
         self.assertEqual((code, out["success"]), (2, False))
         self.assertEqual(out["error"], {"code": "FIXTURE.MISSING", "recoverable": False, "suggested_action": action,
@@ -299,7 +291,6 @@ class JevJudgeErrorContracts(unittest.TestCase):
         self.assertEqual((out["data"]["summary"]["pass"], result["verdict"], result["attempts"]), (False, "error", 0))
         self.assertEqual(result["error"], {"code": "FIXTURE.MISSING", "message": "answers fixture has no entry for ANC-001 (or '*')",
                                            "recoverable": False, "suggested_action": action})
-        self.assertEqual(on_disk["results"], out["data"]["results"])
 
     def test_validate_problems_and_lint_warnings_exit_zero(self):
         with Workspace({"anchors.json": record(anchor(statement=""))}):
@@ -322,7 +313,7 @@ class JevJudgeErrorContracts(unittest.TestCase):
                 "recoverable": False, "suggested_action": "Run 'jev_judge.py <subcommand> --help' for the accepted arguments."}})
 
 
-class JevTransportErrorContracts(unittest.TestCase):
+class JevTransportErrorContracts(JevTestCase):
     """Typed wheel responses are translated once; only context sizing can cause a new consumer call."""
 
     def wheel_error(self, identifier, category, message, *, attempts=1, status=None, retry_after_ms=None):
@@ -339,8 +330,7 @@ class JevTransportErrorContracts(unittest.TestCase):
     def judge(self, calls, extra=(), gate="plan", item=ITEM):
         with Workspace({"anchors.json": LOCKED, "item.txt": item}), \
                 mock.patch.object(jj.decidr_client, "remote_preflight", return_value={"ok": True, "value": None}):
-            argv = ["judge", "--anchors", "anchors.json", "--gate", gate, "--all", "--item-id", "ex-42", "--item-file", "item.txt",
-                    "--run-dir", "runs", "--no-confirm", *extra]
+            argv = ["judge", "--anchors", "anchors.json", "--gate", gate, "--all", "--item-id", "ex-42", "--item-file", "item.txt", "--no-confirm", *extra]
             code, out = call_main(jj.main, argv, env=LIVE, client_calls=list(calls))
         return code, out, len(calls)
 
@@ -378,7 +368,7 @@ def contract_invalid(code, message):
     return {"success": True, "error": None, "data": {"valid": False, "violation": {"code": code, "message": message}}}
 
 
-class RunnerContractErrorContracts(unittest.TestCase):
+class RunnerContractErrorContracts(JevTestCase):
     def fence(self, files, kind="request", extra=()):
         with Workspace(files):
             return call_main(rc.main, ["validate-fence", "--kind", kind, "--file", "f.md", *extra])
@@ -443,7 +433,7 @@ class RunnerContractErrorContracts(unittest.TestCase):
                              (2, contract_error("RUNTIME.REGISTRY", "agent registry is missing or not a regular file")))
 
 
-class TuningContractCli(unittest.TestCase):
+class TuningContractCli(JevTestCase):
     def run_cli(self, kind, value):
         with Workspace({"f.json": value}) as ws:
             proc = run_test_child([sys.executable, str(SCRIPTS / "anchor_tuning_contract.py"), kind, str(ws.path / "f.json")],

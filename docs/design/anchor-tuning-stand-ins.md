@@ -67,7 +67,7 @@ Rules:
   proved unreliable.
 - **Ask the agent that answered.** A follow-up goes to the agent that gave the
   answer, about its own answer.
-- **Read run files**, not agent summaries.
+- **Read recorded runs** (`report --run <run_id>`), not agent summaries.
 - **Failures.** Never fall back silently. Report each failure together with a
   background root-cause or fix already under way. Stop only for judgment or
   credentials.

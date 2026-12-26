@@ -10,7 +10,10 @@ flowchart LR
         Intent["intent.md<br/>one page, frames everything, never judged"]
         Rec["anchors.json<br/>record of truth, script-edited"]
         Md["anchors.md<br/>rendered view, never hand-edited"]
-        Runs["anchor-runs/*.json<br/>one file per gate run"]
+    end
+    subgraph Store["sc-decidr session database (one per computer)"]
+        Runs["plan_anchor_runs, plan_anchor_results,<br/>plan_anchor_result_sessions<br/>append-only, one run row per live command"]
+        Sessions["responses<br/>request, answers, model per session_id"]
     end
     subgraph Beads["$ANCHOR_TRACKER (br or bd, from anchor_tracker.py)"]
         AB["anchor bead (type decision)<br/>description = testable statement, notes = verbatim quote"]
@@ -34,9 +37,10 @@ flowchart LR
     PB -- "item text" --> Runs
     SB -- "evidence account" --> Runs
     Rec -- "statement, scope, provenance" --> Runs
+    Runs -- "session_id" --> Sessions
 ```
 
-The record is the single place to look: it holds every anchor and points at its beads. Beads point back only through labels (`anchor:ANC-012`). Runs copy the statement and provenance they judged, so an old run is self-describing even after the record moves on.
+The record is the single place to look: it holds every anchor and points at its beads. Beads point back only through labels (`anchor:ANC-012`). The run tables cover every repository and phase on the computer; `repo` and `project` are the wheel's own names. Live runs of `judge`, `batch`, `bead-batch`, `tournament`, `trace`, `rubric`, `dedupe` and `check-fixtures` are recorded; dry and fixture runs are not. A run copies the statement and provenance it judged, so an old run is self-describing even after the record moves on.
 
 ## 2. Anchor record
 
@@ -71,14 +75,13 @@ classDiagram
         history : Event[]
     }
     class Run {
-        schema = "plan-anchoring/run/1"
-        run_id : gate-stamp-item
+        run_id : the wheel Run's id
+        repo, project, command
+        status : complete | failed | canceled
         gate : plan | dev
         item : id, title, source, chars, truncated
         model_requested
-        model_answered
         threshold
-        dry_run, fixture
         results : Result[]
         summary : counts, failing, leaning_counts, unstable, errors, excluded, shortened, pass
     }
@@ -88,7 +91,7 @@ classDiagram
         statement, stated_by, stated_at, context
         question_set : gate, version, overridden
         questions_sha256
-        answers : per question choice, probabilities, confidence
+        sessions : session_id, role first | confirm | triage
         verdict
         leaning, near_threshold, confirmed, unstable, confirm_error
         low_questions
@@ -106,7 +109,7 @@ classDiagram
 
 Rules that follow from the model:
 
-- `quote` is immutable: the user's words. `statement` is the instrument Jev judges; it may be reworded for testability (`update --statement`), and every run file copies the statement it judged, so past verdicts keep their meaning. A changed directive is a new anchor; the old one is retired with `replaced_by` in its history.
+- `quote` is immutable: the user's words. `statement` is the instrument Jev judges; it may be reworded for testability (`update --statement`), and every run copies the statement it judged, so past verdicts keep their meaning. A changed directive is a new anchor; the old one is retired with `replaced_by` in its history.
 - `version` bumps on every `update` that changes something (statement, kind, scope, summary, deterministic check, fixtures), on `retire` and on `promote`. `exclude` (items the anchor does not apply to, each with a reason) and `set-beads` never bump it: `judge` skips an excluded cell with no Jev call and reports `excluded`, which passes. No command writes `question_overrides`; `judge` reads them from the record and then merges `--overrides-file` (from the question beads) over them.
 - `kind` defaults to `directive` (a record without it is one). It changes the gating (§4).
 - `ANC-NNN` is allocated by the script as max plus one and never reused. REQ and ADR anchors use their register ID so a report line points at the register directly.
@@ -203,7 +206,7 @@ flowchart LR
     Next["run N (ex-42)"] --> D
 ```
 
-Jev cannot count or compare across beads, so "is ANC-012 satisfied anywhere" and "what did my edit change" are answered from run files by the script. An anchor that is `not_applicable` to every bead is reported as uncovered on purpose: either its scope is wrong or the plan lacks the bead that should carry it.
+Jev cannot count or compare across beads, so "is ANC-012 satisfied anywhere" and "what did my edit change" are answered from the run tables by the script. An anchor that is `not_applicable` to every bead is reported as uncovered on purpose: either its scope is wrong or the plan lacks the bead that should carry it.
 
 ## 6. Anchor lifecycle
 

@@ -15,6 +15,7 @@ import unittest
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
+from jev_test_support import JevTestCase  # noqa: E402
 from layout_support import SCRIPTS  # noqa: E402 - the scripts as installed for one tracker
 sys.path.insert(0, str(SCRIPTS))
 import anchor_runner_contract as rc  # noqa: E402
@@ -24,7 +25,7 @@ import result  # noqa: E402
 from result import Err, Ok, ToolError, err  # noqa: E402
 
 
-class ResultHelperTests(unittest.TestCase):
+class ResultHelperTests(JevTestCase):
     def test_ok_and_err_are_discriminated_by_the_ok_literal(self):
         self.assertIs(Ok(1).ok, True)
         self.assertIs(Err("x").ok, False)
@@ -55,7 +56,7 @@ class ResultHelperTests(unittest.TestCase):
             self.assertIs(module.Err, result.Err)
 
 
-class ScriptErrValueTests(unittest.TestCase):
+class ScriptErrValueTests(JevTestCase):
     """Expected failures come back as Err values, not exceptions."""
 
     def test_runner_contract(self):
@@ -82,7 +83,7 @@ class ScriptErrValueTests(unittest.TestCase):
         self.assertEqual(jj.fail("C.X", "msg").error.to_json()["error"]["message"], "msg")
 
 
-class JevPropagationTests(unittest.TestCase):
+class JevPropagationTests(JevTestCase):
     """An Err from the transport travels up unchanged, with its attempt bookkeeping, and becomes one envelope in main."""
 
     def body(self):
@@ -93,12 +94,10 @@ class JevPropagationTests(unittest.TestCase):
                                data={"id": "decidr.no_provider_key", "category": "auth"})
         failed = {"ok": False, "error": error}
         with mock.patch.object(jj.decidr_client, "call_result", return_value=failed):
-            single = jj.call_jev(self.body(), 30)
+            single = jj.call_jev(None, self.body())
         self.assertIs(single.error, error)
-        settings = mock.Mock(gate="plan", model="jev", timeout=30, max_workers=1)
-        with mock.patch.object(jj, "load_question_set", return_value=Ok({"roles": {}})), \
-                mock.patch.object(jj.decidr_client, "call_batch_results", return_value=failed):
-            batch = jj._live_batch_results([], settings, None, False)
+        with mock.patch.object(jj.decidr_client, "call_batch_results", return_value=failed):
+            batch = jj.send_jobs(None, [mock.Mock(error=None)])
         self.assertIs(batch.error, error)
         self.assertEqual(batch.error.to_json(), {"success": False, "data": error.data, "error": {
             "code": "AUTH.CREDENTIALS", "message": "Rust authentication message", "recoverable": False,
@@ -108,16 +107,16 @@ class JevPropagationTests(unittest.TestCase):
         for action in (None, "Rust recovery text"):
             with self.subTest(action=action):
                 error = jj.ClientError("DECIDR.NETWORK", "Rust network failure", action=action)
-                wrapped = jj.jev_failure("cells", [("ANC-001", error)], 2, {"run_path": "runs/partial.json"}).error
+                wrapped = jj.jev_failure("cells", [("ANC-001", error)], 2, {"run_id": "partial"}).error
                 self.assertIn(error.message, wrapped.message)
                 self.assertEqual(wrapped.action, action)
-                self.assertEqual(wrapped.data["run_path"], "runs/partial.json")
+                self.assertEqual(wrapped.data["run_id"], "partial")
 
     def test_non_transient_err_is_returned_with_attempts(self):
         refused = jj.ClientError("AUTH.CREDENTIALS", "Jev HTTP 401", status=401)
         refused.attempts = 1
         with mock.patch.object(jj, "call_jev", return_value=Err(refused)) as called:
-            out = jj.judge_with_policy(self.body(), 1.0, {})
+            out = jj.judge_with_policy(None, self.body())
         self.assertIs(out.error, refused)
         self.assertEqual(out.error.attempts, 1)
         self.assertEqual(called.call_count, 1)
@@ -126,7 +125,7 @@ class JevPropagationTests(unittest.TestCase):
         down = jj.ClientError("DECIDR.NETWORK", "down", retryable=True)
         down.attempts = 5
         with mock.patch.object(jj, "call_jev", return_value=Err(down)) as called:
-            out = jj.judge_with_policy(self.body(), 1.0, {})
+            out = jj.judge_with_policy(None, self.body())
         self.assertIs(out.error, down)
         self.assertEqual((called.call_count, out.error.attempts), (1, 5))
 
@@ -134,7 +133,7 @@ class JevPropagationTests(unittest.TestCase):
         for sends in (5, None):
             with self.subTest(sends=sends), mock.patch.object(jj, "call_jev", return_value=Ok(
                     {"answers": {}, "attempts": sends})) as called:
-                out = jj.judge_with_policy(self.body(), 1.0, {})
+                out = jj.judge_with_policy(None, self.body())
             self.assertIsInstance(out, Ok)
             self.assertEqual(out.value[1]["attempts"], sends)
             called.assert_called_once()
@@ -142,7 +141,7 @@ class JevPropagationTests(unittest.TestCase):
     def test_wheel_typed_response_error_is_returned_without_consumer_retry(self):
         error = jj.ClientError("DECIDR.RESPONSE_INVALID", "invalid typed response")
         with mock.patch.object(jj, "call_jev", return_value=Err(error)) as called:
-            out = jj.judge_with_policy(self.body(), 1.0, {})
+            out = jj.judge_with_policy(None, self.body())
         self.assertIs(out.error, error)
         called.assert_called_once()
 

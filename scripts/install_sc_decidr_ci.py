@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install the pinned sc-decidr wheel from PyPI or its verified GitHub prerelease."""
+"""Install the oldest sc-decidr wheel install.py supports, from PyPI or its verified GitHub prerelease."""
 import hashlib
 import os
 from pathlib import Path
@@ -10,8 +10,7 @@ import tempfile
 from urllib.error import HTTPError
 from urllib.request import urlopen
 
-CLIENT_TEMPLATE = (Path(__file__).resolve().parent.parent
-                   / "plugins/sc-plan-anchor/install/templates/skills/plan-anchoring/scripts/decidr_client.py.j2")
+INSTALLER = Path(__file__).resolve().parent.parent / "plugins/sc-plan-anchor/install.py"
 TIMEOUT_SECONDS = 300
 PLATFORMS = {
     ("Linux", "X64"): "manylinux_2_28_x86_64",
@@ -45,10 +44,9 @@ def install_prerelease(version, platform, install):
 
 
 def main():
-    source = CLIENT_TEMPLATE.read_text(encoding="utf-8")
-    pins = re.findall(r"^sc_decidr_pin:\s*([0-9]+\.[0-9]+\.[0-9]+)\s*$", source, re.M)
+    pins = re.findall(r'^SC_DECIDR_SPEC = "sc-decidr>=([0-9]+\.[0-9]+\.[0-9]+),<', INSTALLER.read_text(encoding="utf-8"), re.M)
     if len(pins) != 1:
-        raise SystemExit(f"Expected exactly one sc_decidr_pin in {CLIENT_TEMPLATE}")
+        raise SystemExit(f"Expected exactly one SC_DECIDR_SPEC in {INSTALLER}")
     version = pins[0]
     runner = (os.environ.get("RUNNER_OS"), os.environ.get("RUNNER_ARCH"))
     platform = PLATFORMS.get(runner)

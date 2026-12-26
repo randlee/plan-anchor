@@ -1,4 +1,4 @@
-"""jev_judge.py trace and change_report.py --trace: offline, with --answers-file fixtures; no Jev call."""
+"""jev_judge.py trace and change_report.py --trace, with every request answered by the loopback server."""
 import contextlib
 import importlib.util
 import io
@@ -9,10 +9,12 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 import xml.dom.minidom
 
-from jev_test_support import jj, run_cli
-from jev_inputs import anchor, record, write
+from jev_test_support import JevTestCase, jj, run_cli
+from jev_inputs import anchor, record, wheel_line, write
+from test_jev_judge import consented
 from layout_support import SCRIPTS
 
 sys.path.insert(0, str(SCRIPTS))
@@ -80,8 +82,32 @@ UI = raptor_index("ui", requirements=[req("NFR-003", [], text="Pages MUST load i
                   issues=[{"file": "docs/NFR-004.md", "line": 4, "rule": "BAD_VALUE", "id": "NFR-004", "message": "InvalidVersion"}])
 
 
-class TraceTests(unittest.TestCase):
+class TraceTestCase(JevTestCase):
+    """Runs `trace` live on the loopback server and reads the run back as change_report.py does."""
+
+    def run_live(self, argv, answers):
+        """Answers are keyed as in --answers-file: '<record>/<anchor>', '<item>/overlap', 'overlap' or '*'."""
+        def reply(body, **_options):
+            state = body["state"]
+            key = f"{state['record']['id']}/{state['anchor']['id']}" if "record" in state else f"{state['item']['id']}/overlap"
+            found = next(answers[k] for k in (key, "*" if "record" in state else "overlap") if k in answers)
+            return wheel_line({"response": {"model": "jev-1.13.0", "answers": found}})
+        with mock.patch("jev_test_support.reply", side_effect=reply), consented():
+            return run_cli(["trace", *argv])
+
+    def doc(self, out):
+        got = cr.load_trace(out["data"]["run_id"])
+        self.assertIsInstance(got, cr.Ok, got)
+        return got.value
+
+    def assert_nothing_recorded(self):
+        self.assertEqual(self.rows("SELECT * FROM plan_anchor_runs"), [])
+        self.assertEqual(self.rows("SELECT * FROM plan_anchor_results"), [])
+
+
+class TraceTests(TraceTestCase):
     def setUp(self):
+        super().setUp()
         self.tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.tmp)
         self.anchors = write(self.tmp, "anchors.json", record(anchor("ANC-001"), anchor("ANC-002", status="proposed",
@@ -90,10 +116,8 @@ class TraceTests(unittest.TestCase):
         self.ui = write(self.tmp, "ui.json", UI)
 
     def trace(self, answers, *extra):
-        path = write(self.tmp, "answers.json", answers)
         root = [] if "--repository-root" in extra else ["--repository-root", self.tmp]  # not git: no history lookup
-        return run_cli(["trace", "--anchors", self.anchors, "--index", self.core, "--index", self.ui, "--answers-file", path,
-                        "--out-dir", str(Path(self.tmp) / "out"), *root, *extra])
+        return self.run_live(["--anchors", self.anchors, "--index", self.core, "--index", self.ui, *root, *extra], answers)
 
     def fake_raptor(self, index, exit_code=0):
         """A Raptor checkout whose importer writes ``index``: the stub sits at Raptor's CLI boundary, as judge-jev's does."""
@@ -124,11 +148,11 @@ class TraceTests(unittest.TestCase):
             p = {q: answers[q]["probabilities"]["yes"] for q in QUESTIONS}
             self.assertEqual(jj.trace_class(p, 0.5, 0.6, 0.6), expected, p)
 
-    def test_trace_writes_cells_summary_and_only_locked_anchors(self):
+    def test_trace_records_cells_summary_and_only_locked_anchors(self):
         code, out = self.trace({"REQ-001/ANC-001": cell(serves=0.8), "ADR-002/ANC-001": cell(conflicts=0.7, relates=0.9),
                                 "NFR-003/ANC-001": cell(relates=0.1)}, "--no-overlap")
         self.assertEqual(code, 0, out)
-        trace = json.loads(Path(out["data"]["trace_path"]).read_text(encoding="utf-8"))
+        trace = self.doc(out)
         self.assertEqual(trace["schema"], "plan-anchoring/trace/2")
         self.assertEqual([a["id"] for a in trace["anchors"]], ["ANC-001"])
         self.assertEqual({(c["record"], c["class"]) for c in trace["cells"]},
@@ -139,7 +163,13 @@ class TraceTests(unittest.TestCase):
         self.assertEqual(trace["summary"]["per_anchor"]["ANC-001"]["serves"], 1)
         self.assertEqual(trace["summary"]["records_with_no_relation"], ["NFR-003"])
         self.assertEqual(trace["summary"]["conflicts"], [{"record": "ADR-002", "anchor": "ANC-001"}])
-        self.assertEqual(trace["answered_by"], "fixture")
+        self.assertEqual((trace["answered_by"], trace["model_answered"]), ("jev", ["jev-1.13.0"]))
+        self.assertEqual(trace["session_ids"], [c["session_id"] for c in trace["cells"]])
+        self.assertEqual(len(set(trace["session_ids"])), 3)
+        self.assertEqual(next(c["p_yes"] for c in trace["cells"] if c["record"] == "ADR-002"),
+                         {"relates": 0.9, "serves": 0.0, "conflicts": 0.7, "exceeds": 0.0})
+        self.assertEqual([p.name for p in Path(self.tmp).iterdir() if p.name not in ("anchors.json", "core.json", "ui.json")], [],
+                         "a trace writes no file")
 
     def test_thresholds_are_options(self):
         code, out = self.trace({"*": cell(relates=0.55)}, "--relation-threshold", "0.5", "--no-overlap")
@@ -153,7 +183,7 @@ class TraceTests(unittest.TestCase):
     def test_obligations_come_only_from_raptor(self):
         code, out = self.trace({"*": cell()})
         self.assertEqual(code, 0, out)
-        trace = json.loads(Path(out["data"]["trace_path"]).read_text(encoding="utf-8"))
+        trace = self.doc(out)
         recs = {r["id"]: r for r in trace["records"]}
         self.assertEqual(recs["REQ-001"]["obligations"], {"source": "raptor", "field": "requirement_statement.statements", "note": None,
                                                           "statements": CORE["requirements"][0]["requirement_statement"]["statements"]})
@@ -178,38 +208,35 @@ class TraceTests(unittest.TestCase):
         ids = write(self.tmp, "ids.txt", "REQ-001\nNFR-004\nREQ-404\n")
         code, out = self.trace({"*": cell()}, "--ids", ids)
         self.assertEqual(code, 0, out)
-        trace = json.loads(Path(out["data"]["trace_path"]).read_text(encoding="utf-8"))
+        trace = self.doc(out)
         self.assertEqual([r["id"] for r in trace["records"]], ["REQ-001"])
         self.assertEqual([(x["id"], x["reason"].split(":")[0]) for x in trace["not_served"]],
                          [("NFR-004", "Raptor did not import it"), ("REQ-404", "not in any Raptor index given")])
 
     def test_source_reads_through_the_raptor_checkout(self):
         root, repo = self.fake_raptor(CORE)
-        answers = write(self.tmp, "answers.json", {"*": cell(serves=0.9)})
-        code, out = run_cli(["trace", "--anchors", self.anchors, "--source", repo, "--raptor", root, "--answers-file", answers,
-                             "--out-dir", str(Path(self.tmp) / "out"), "--no-overlap"])
+        code, out = self.run_live(["--anchors", self.anchors, "--source", repo, "--raptor", root, "--repository-root", self.tmp,
+                                   "--no-overlap"], {"*": cell(serves=0.9)})
         self.assertEqual(code, 0, out)
-        trace = json.loads(Path(out["data"]["trace_path"]).read_text(encoding="utf-8"))
+        trace = self.doc(out)
         self.assertEqual([r["id"] for r in trace["records"]], ["REQ-001", "ADR-002"])
         self.assertEqual(trace["raptor"]["root"], root)
+        self.assertEqual({r["index"] for r in trace["records"]}, {"repo"}, "the source repository, not the import read once")
 
     def test_raptor_import_with_diagnostics_is_read_and_a_crash_is_an_error(self):
         root, repo = self.fake_raptor(UI, exit_code=1)  # Raptor exits 1 when it imported with diagnostics
-        code, out = run_cli(["trace", "--anchors", self.anchors, "--source", repo, "--raptor", root, "--dry-run",
-                             "--out-dir", str(Path(self.tmp) / "out")])
+        code, out = run_cli(["trace", "--anchors", self.anchors, "--source", repo, "--raptor", root, "--dry-run"])
         self.assertEqual((code, len(out["data"]["requests"])), (0, 1), out)
         shutil.rmtree(Path(self.tmp) / "raptor"); shutil.rmtree(repo)
         root, repo = self.fake_raptor(CORE, exit_code=3)
-        code, out = run_cli(["trace", "--anchors", self.anchors, "--source", repo, "--raptor", root, "--dry-run",
-                             "--out-dir", str(Path(self.tmp) / "out")])
+        code, out = run_cli(["trace", "--anchors", self.anchors, "--source", repo, "--raptor", root, "--dry-run"])
         self.assertEqual((code, out["error"]["code"]), (2, "RAPTOR.IMPORT_FAILED"))
 
     def test_missing_raptor_is_a_typed_error_with_install_action(self):
         repo = Path(self.tmp) / "repo"
         (repo / ".raptor").mkdir(parents=True)
         for extra in ([], ["--raptor", str(Path(self.tmp) / "no-raptor")]):
-            code, out = run_cli(["trace", "--anchors", self.anchors, "--source", str(repo), "--dry-run",
-                                 "--out-dir", str(Path(self.tmp) / "out"), *extra])
+            code, out = run_cli(["trace", "--anchors", self.anchors, "--source", str(repo), "--dry-run", *extra])
             self.assertEqual((code, out["error"]["code"]), (2, "DEPENDENCY.RAPTOR"), extra)
             self.assertIn("git clone https://github.com/randlee/raptor", out["error"]["suggested_action"])
 
@@ -217,14 +244,13 @@ class TraceTests(unittest.TestCase):
         root, _ = self.fake_raptor(CORE)
         bare = Path(self.tmp) / "bare"
         bare.mkdir()
-        code, out = run_cli(["trace", "--anchors", self.anchors, "--source", str(bare), "--raptor", root, "--dry-run",
-                             "--out-dir", str(Path(self.tmp) / "out")])
+        code, out = run_cli(["trace", "--anchors", self.anchors, "--source", str(bare), "--raptor", root, "--dry-run"])
         self.assertEqual((code, out["error"]["code"]), (2, "RAPTOR.NO_INVENTORY"))
 
     def test_non_record_subcommands_run_without_raptor(self):
         # No --raptor and no Raptor checkout anywhere: commands that read no REQ/NFR/ADR record still run.
         for argv in (["validate", "--anchors", self.anchors], ["lint", "--anchors", self.anchors],
-                     ["trace", "--anchors", self.anchors, "--index", self.core, "--dry-run", "--out-dir", str(Path(self.tmp) / "o")]):
+                     ["trace", "--anchors", self.anchors, "--index", self.core, "--dry-run"]):
             code, out = run_cli(argv)
             self.assertEqual(code, 0, (argv, out))
             self.assertTrue(out["success"], argv)
@@ -244,7 +270,7 @@ class TraceTests(unittest.TestCase):
         self.assertEqual(self.trace({"*": cell()}, "--annotations", notes)[1]["error"]["code"], "VALIDATION.INPUT")
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
-            rc = cr.main(["--trace", out["data"]["trace_path"], "--annotations", notes, "--out", str(Path(self.tmp) / "r")])
+            rc = cr.main(["--trace", out["data"]["run_id"], "--annotations", notes, "--out", str(Path(self.tmp) / "r")])
         env = json.loads(buf.getvalue())
         self.assertEqual(rc, 0, env)
         self.assertEqual(len(env["data"]["warnings"]), 3, env["data"]["warnings"])
@@ -268,7 +294,7 @@ class TraceTests(unittest.TestCase):
         answers = {"REQ-001/ANC-001": cell(serves=0.8, exceeds=0.8), "*": cell()}
         code, out = self.trace(answers, "--no-overlap", "--repository-root", str(repo))
         self.assertEqual(code, 0, out)
-        trace = json.loads(Path(out["data"]["trace_path"]).read_text(encoding="utf-8"))
+        trace = self.doc(out)
         by = {r["id"]: r for r in trace["records"]}
         first, second = by["REQ-001"]["provenance"]
         self.assertEqual((first["statement_index"], first["provenance"]["summary"]), (0, "Add REQ-001 copy rule"))
@@ -277,7 +303,7 @@ class TraceTests(unittest.TestCase):
         self.assertIn("no commit", second["reason"])
         self.assertNotIn("provenance", by["ADR-002"], "only records in a red or yellow cell or a duplicate are looked up")
         code, out = self.trace(answers, "--no-overlap", "--repository-root", str(repo), "--no-provenance")
-        trace = json.loads(Path(out["data"]["trace_path"]).read_text(encoding="utf-8"))
+        trace = self.doc(out)
         self.assertFalse(any("provenance" in r for r in trace["records"]))
 
     def test_malformed_annotations_are_refused(self):
@@ -286,7 +312,7 @@ class TraceTests(unittest.TestCase):
                     [{"record": "ADR-002", "anchor": "ANC-001", "duplicate": "A/B/0"}], [{"duplicate": 3}], {"not": "a list"}):
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
-                rc = cr.main(["--trace", out["data"]["trace_path"], "--annotations", write(self.tmp, "bad.json", bad),
+                rc = cr.main(["--trace", out["data"]["run_id"], "--annotations", write(self.tmp, "bad.json", bad),
                               "--out", str(Path(self.tmp) / "r")])
             self.assertEqual((rc, json.loads(buf.getvalue())["error"]["code"]), (2, "ANNOTATIONS.INVALID"), bad)
 
@@ -306,17 +332,41 @@ class TraceTests(unittest.TestCase):
         code, out = run_cli(["trace", "--anchors", self.anchors, "--answers-file", write(self.tmp, "a.json", {"*": cell()})])
         self.assertEqual((code, out["error"]["code"]), (2, "VALIDATION.INPUT"))
 
-    def test_missing_fixture_entry_fails_before_writing(self):
-        code, out = self.trace({"REQ-001/ANC-001": cell()})
+    def fixture_trace(self, answers):
+        return run_cli(["trace", "--anchors", self.anchors, "--index", self.core, "--index", self.ui, "--repository-root", self.tmp,
+                        "--answers-file", write(self.tmp, "answers.json", answers)])
+
+    def test_missing_fixture_entry_fails_and_records_nothing(self):
+        code, out = self.fixture_trace({"REQ-001/ANC-001": cell()})
         self.assertEqual((code, out["error"]["code"]), (2, "FIXTURE.MISSING"))
-        self.assertFalse((Path(self.tmp) / "out").exists())
+        self.assert_nothing_recorded()
+
+    def test_a_fixture_trace_prints_its_summary_and_records_nothing(self):
+        code, out = self.fixture_trace({"*": cell(serves=0.8), "overlap": {"REQ_001_s0": OVERLAP_NO, "REQ_001_s1": OVERLAP_NO}})
+        self.assertEqual((code, out["data"]["cells"], out["data"]["duplicates_pass"]), (0, 3, True), out)
+        self.assertNotIn("run_id", out["data"])
+        self.assert_nothing_recorded()
+
+    def test_a_cell_without_an_answer_is_recorded_as_an_error_and_the_report_still_renders(self):
+        def reply(body, **_options):
+            if body["state"]["record"]["id"] == "REQ-001":
+                return wheel_line({"error": {"id": "decision.failed", "category": "provider", "message": "HTTP 500", "attempts": 1}})
+            return wheel_line({"response": {"model": "jev-1.13.0", "answers": cell(conflicts=0.7)}})
+        with mock.patch("jev_test_support.reply", side_effect=reply), consented():
+            code, out = run_cli(["trace", "--anchors", self.anchors, "--index", self.core, "--repository-root", self.tmp, "--no-overlap"])
+        self.assertEqual(code, 2, out)
+        trace = self.doc(out)
+        self.assertEqual([(c["record"], c["class"], "p_yes" in c) for c in trace["cells"]],
+                         [("REQ-001", "error", False), ("ADR-002", "conflicts", True)])
+        self.assertEqual(trace["cells"][0]["error"]["code"], out["error"]["code"])
+        self.assertEqual(len(trace["session_ids"]), 1)
 
     def test_dry_run_sends_the_record_as_raptor_serves_it(self):
         code, out = run_cli(["trace", "--anchors", self.anchors, "--index", self.core, "--index", self.ui,
-                             "--dry-run", "--out-dir", str(Path(self.tmp) / "out")])
+                             "--dry-run"])
         self.assertEqual(code, 0, out)
         self.assertEqual(len(out["data"]["requests"]), 3)
-        self.assertFalse((Path(self.tmp) / "out").exists(), "a dry run writes nothing")
+        self.assert_nothing_recorded()
         first = out["data"]["requests"][0]
         self.assertEqual(set(first["request"]["state"]), {"record", "anchor"})
         self.assertEqual(first["request"]["state"]["record"], {"id": "REQ-001", "kind": "REQ", "repository": "urn:raptor:repo:core",
@@ -327,7 +377,7 @@ class TraceTests(unittest.TestCase):
     def test_live_path_needs_remote_judge_consent(self):
         subprocess.run(["git", "init", "-q", self.tmp], check=True)
         code, out = run_cli(["trace", "--anchors", self.anchors, "--index", self.core,
-                             "--repository-root", self.tmp, "--out-dir", str(Path(self.tmp) / "out")])
+                             "--repository-root", self.tmp])
         self.assertEqual(code, 2)
         self.assertEqual(out["error"]["code"], "POLICY.REMOTE_JUDGE_DISABLED", out)
 
@@ -340,7 +390,7 @@ class TraceTests(unittest.TestCase):
         self.assertEqual(code, 0, out)
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
-            rc = cr.main(["--trace", out["data"]["trace_path"], "--annotations", notes, "--out", str(Path(self.tmp) / "report")])
+            rc = cr.main(["--trace", out["data"]["run_id"], "--annotations", notes, "--out", str(Path(self.tmp) / "report")])
         env = json.loads(buf.getvalue())
         self.assertEqual(rc, 0, env)
         self.assertEqual(env["data"]["cells"], 2)
@@ -396,40 +446,44 @@ class TraceTests(unittest.TestCase):
         self.assertIn("<li>NFR-003</li>", grid)
         self.assertNotIn("NFR-003", page[page.index('id="tab-dup"'):page.index('id="side"')], "not a deletion candidate")
         with contextlib.redirect_stdout(io.StringIO()):
-            cr.main(["--trace", out["data"]["trace_path"], "--out", str(Path(self.tmp) / "report"), "--name", "only", "--fields", "statements"])
+            cr.main(["--trace", out["data"]["run_id"], "--out", str(Path(self.tmp) / "report"), "--name", "only", "--fields", "statements"])
         only = (Path(self.tmp) / "report" / "only" / "only-rec-REQ-001.xhtml").read_text(encoding="utf-8")
         self.assertIn("<h3>Statements</h3>", only)
         self.assertNotIn("<h3>Requirement</h3>", only)
 
-    def test_render_refuses_a_non_trace_file(self):
-        bad = write(self.tmp, "bad.json", {"schema": "other"})
-        buf = io.StringIO()
-        with contextlib.redirect_stdout(buf):
-            rc = cr.main(["--trace", bad, "--out", self.tmp])
-        self.assertEqual((rc, json.loads(buf.getvalue())["error"]["code"]), (2, "TRACE.INVALID"))
+    def test_render_refuses_a_run_id_without_a_finished_trace(self):
+        code, out = self.trace({"*": cell()}, "--no-overlap")
+        self.assertEqual(code, 0, out)
+        write(self.tmp, "p.json", {})
+        for run_id in ("01ARZ3NDEKTSV4RRFFQ69G5FAV", str(Path(self.tmp) / "p.json")):
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = cr.main(["--trace", run_id, "--out", self.tmp])
+            self.assertEqual((rc, json.loads(buf.getvalue())["error"]["code"]), (2, "RUNS.NONE"), run_id)
 
 
-class TraceOverlapTests(unittest.TestCase):
+class TraceOverlapTests(TraceTestCase):
     """Overlap on real data: ANC-001's column holds ADR-SAG-0021, REQ-SAG-0003 and REQ-SAG-0008; ANC-002's holds ADR-SAG-0004
     and REQ-SAG-0010. The cell answers are made up; the overlap requests and answers are the prototype's real ones."""
     COLUMNS = {"ANC-001": ("ADR-SAG-0021", "REQ-SAG-0003", "REQ-SAG-0008"), "ANC-002": ("ADR-SAG-0004", "REQ-SAG-0010")}
 
     def setUp(self):
+        super().setUp()
         self.tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.tmp)
         self.anchors = write(self.tmp, "anchors.json", record(anchor("ANC-001"), anchor("ANC-002", statement="A second locked anchor.")))
         self.index = write(self.tmp, "index.json", REAL["index"])
-        self.out = Path(self.tmp) / "out"
 
     def answers(self, overlap=True):
         ids = [r["id"] for t in ("requirements", "decisions") for r in REAL["index"][t]]
         got = {f"{rid}/{aid}": cell(serves=0.9) if rid in members else cell() for aid, members in self.COLUMNS.items() for rid in ids}
         if overlap:
             got.update({f"{item}/overlap": a["answers"] for item, a in REAL["answers"].items()})
-        return write(self.tmp, "answers.json", got)
+        return got
 
-    def run_trace(self, *extra):
-        return run_cli(["trace", "--anchors", self.anchors, "--index", self.index, "--out-dir", str(self.out), "--no-provenance", *extra])
+    def run_trace(self, *extra, answers=None):
+        argv = ["--anchors", self.anchors, "--index", self.index, "--no-provenance", *extra]
+        return run_cli(["trace", *argv]) if answers is None else self.run_live(argv, answers)
 
     def test_candidate_pairs_come_from_the_cell_table(self):
         cells = [{"record": r, "anchor": "A1", "class": c} for r, c in (("R-3", "serves"), ("R-1", "related"), ("R-2", "conflicts"),
@@ -453,9 +507,9 @@ class TraceOverlapTests(unittest.TestCase):
         self.assertEqual(adr, [REAL["index"]["decisions"][1]["decision"]["text"]], "an ADR's decision is one block, never split")
 
     def test_real_answers_are_classified_and_summarised(self):
-        code, out = self.run_trace("--answers-file", self.answers())
+        code, out = self.run_trace(answers=self.answers())
         self.assertEqual(code, 0, out)
-        trace = json.loads(Path(out["data"]["trace_path"]).read_text(encoding="utf-8"))
+        trace = self.doc(out)
         by = {(o["item"], o["partner"], o["statement_index"]): o for o in trace["overlap"]}
         self.assertEqual(len(by), 12 + 3 + 1)
         first = by[("ADR-SAG-0021", "REQ-SAG-0003", 1)]
@@ -477,18 +531,18 @@ class TraceOverlapTests(unittest.TestCase):
                                                  "delete the other copy. See Correcting duplicates in references/record-trace.md.")
         self.assertEqual({o.get("action") for o in trace["overlap"] if o["class"] == "duplicate"}, {"correct"})
         self.assertNotIn("action", by[("ADR-SAG-0021", "REQ-SAG-0003", 5)], "a possible duplicate is not an action")
-        code, out = self.run_trace("--answers-file", self.answers(), "--duplicate-threshold", "0.99")
+        code, out = self.run_trace("--duplicate-threshold", "0.99", answers=self.answers())
         self.assertEqual(code, 0, out)
         self.assertEqual(out["data"]["summary"]["fully_restated"], [], "REQ-SAG-0008 statements 0 and 1 are below 0.99")
 
     def test_no_overlap_sends_no_overlap_requests(self):
-        code, out = self.run_trace("--answers-file", self.answers(overlap=False), "--no-overlap")
+        code, out = self.run_trace("--no-overlap", answers=self.answers(overlap=False))
         self.assertEqual(code, 0, out)
-        trace = json.loads(Path(out["data"]["trace_path"]).read_text(encoding="utf-8"))
+        trace = self.doc(out)
         self.assertIsNone(trace["overlap"])
         self.assertNotIn("fully_restated", trace["summary"])
         self.assertIsNone(out["data"]["duplicates_pass"])
-        code, out = self.run_trace("--answers-file", self.answers(overlap=False))
+        code, out = self.run_trace("--answers-file", write(self.tmp, "answers.json", self.answers(overlap=False)))
         self.assertEqual((code, out["error"]["code"]), (2, "FIXTURE.MISSING"), "with overlap on, the overlap requests are sent")
         self.assertIn("/overlap", out["error"]["message"])
 
@@ -498,14 +552,14 @@ class TraceOverlapTests(unittest.TestCase):
         self.assertEqual(len(out["data"]["requests"]), 5 * 2)
         self.assertEqual({r["request"]["questions"]["serves"]["type"] for r in out["data"]["requests"]}, {"choice"})
         self.assertIn("not formed", out["data"]["overlap"])
-        self.assertFalse(self.out.exists())
+        self.assert_nothing_recorded()
 
     def render(self, *extra, answers=None):
-        code, out = self.run_trace("--answers-file", answers or self.answers(), *extra)
+        code, out = self.run_trace(*extra, answers=answers or self.answers())
         self.assertEqual(code, 0, out)
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
-            rc = cr.main(["--trace", out["data"]["trace_path"], "--out", str(Path(self.tmp) / "report")])
+            rc = cr.main(["--trace", out["data"]["run_id"], "--out", str(Path(self.tmp) / "report")])
         env = json.loads(buf.getvalue())
         self.assertEqual(rc, 0, env)
         return env, Path(env["data"]["html"]).read_text(encoding="utf-8")
@@ -542,12 +596,12 @@ class TraceOverlapTests(unittest.TestCase):
 
     @unittest.skipUnless(HAS_SC_COMPOSE, "sc-compose renders the report")
     def test_duplicates_tab_without_duplicates_has_no_badge(self):
-        no = json.loads(Path(self.answers()).read_text(encoding="utf-8"))
+        no = self.answers()
         for item, a in REAL["answers"].items():
             no[f"{item}/overlap"] = {q: OVERLAP_NO for q in a["answers"]}
-        code, out = self.run_trace("--answers-file", write(self.tmp, "no.json", no))
+        code, out = self.run_trace(answers=no)
         self.assertEqual((out["data"]["duplicates_pass"], out["data"]["duplicates_to_correct"], out["data"]["message"]), (True, 0, None))
-        _, page = self.render(answers=write(self.tmp, "no.json", no))
+        _, page = self.render(answers=no)
         self.assertIn('data-tab="tab-dup">Duplicates 0</button>', page)
         self.assertNotIn('class="badge"', page)
         self.assertIn("No duplicated statements.", page)
@@ -576,22 +630,22 @@ PROPOSALS = {"schema": "plan-anchoring/record-cleanup-proposals/1", "level": "co
 
 
 @unittest.skipUnless(HAS_SC_COMPOSE, "sc-compose renders the report")
-class ProposedFixesTests(unittest.TestCase):
+class ProposedFixesTests(TraceTestCase):
     """The third tab: record-cleanup proposals as numbered panels with a copy icon, and the totals if all are approved."""
 
     def setUp(self):
+        super().setUp()
         self.tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.tmp)
         anchors = write(self.tmp, "anchors.json", record(anchor("ANC-001")))
-        answers = write(self.tmp, "answers.json", {"REQ-001/ANC-001": cell(serves=0.8), "ADR-002/ANC-001": cell(conflicts=0.7),
-                                                    "NFR-003/ANC-001": cell(),
-                                                    "overlap": {"REQ_001_s0": OVERLAP_NO, "REQ_001_s1": ans(0.9)}})
-        self.trace_argv = ["trace", "--anchors", anchors, "--index", write(self.tmp, "core.json", CORE),
-                           "--index", write(self.tmp, "ui.json", UI), "--answers-file", answers, "--out-dir", str(Path(self.tmp) / "out"),
+        answers = {"REQ-001/ANC-001": cell(serves=0.8), "ADR-002/ANC-001": cell(conflicts=0.7), "NFR-003/ANC-001": cell(),
+                   "overlap": {"REQ_001_s0": OVERLAP_NO, "REQ_001_s1": ans(0.9)}}
+        self.trace_argv = ["--anchors", anchors, "--index", write(self.tmp, "core.json", CORE),
+                           "--index", write(self.tmp, "ui.json", UI),
                            "--repository-root", self.tmp]  # not a git checkout: provenance is null with its reason, and fast
-        code, out = run_cli(self.trace_argv)
+        code, out = self.run_live(self.trace_argv, answers)
         self.assertEqual(code, 0, out)
-        self.trace = out["data"]["trace_path"]
+        self.trace = out["data"]["run_id"]
 
     def report(self, *extra, draft=True):
         """Render with --draft unless the test is about the readiness gate (the setUp trace has unannotated items)."""
@@ -765,14 +819,12 @@ class ProposedFixesTests(unittest.TestCase):
             self.assertIn(text, pair)
 
     def test_cross_reference_harmony_decisions_and_coverage(self):
-        answers = write(self.tmp, "answers2.json", {"REQ-001/ANC-001": cell(serves=0.8, exceeds=0.8), "ADR-002/ANC-001": cell(conflicts=0.7),
-                                                     "NFR-003/ANC-001": cell(),
-                                                     "overlap": {"REQ_001_s0": OVERLAP_NO, "REQ_001_s1": ans(0.9)}})
-        argv = list(self.trace_argv)
-        argv[argv.index("--answers-file") + 1] = answers
-        code, out = run_cli(argv)
+        answers = {"REQ-001/ANC-001": cell(serves=0.8, exceeds=0.8), "ADR-002/ANC-001": cell(conflicts=0.7), "NFR-003/ANC-001": cell(),
+                   "overlap": {"REQ_001_s0": OVERLAP_NO, "REQ_001_s1": ans(0.9)}}
+        self.new_home()
+        code, out = self.run_live(self.trace_argv, answers)
         self.assertEqual(code, 0, out)
-        self.trace = out["data"]["trace_path"]
+        self.trace = out["data"]["run_id"]
         keep = proposal("consolidate", ["REQ-001", "ADR-002"],
                         [{"record": "REQ-001", "before": "It shall log every copy.", "keeps": "Runtime crates must be written from scratch."}],
                         source={"ref": "ADR-002", "commit": "abc1234"}, duplicates=["ADR-002/REQ-001/1"], cells=["REQ-001/ANC-001"])
@@ -987,11 +1039,12 @@ class ProposedFixesTests(unittest.TestCase):
         self.assertIn("level must be one of", env["data"]["problems"][0], "the level is the owner's; there is no default")
 
 
-class VerifyRepairTests(unittest.TestCase):
+class VerifyRepairTests(JevTestCase):
     """change_report.py --verify-repair: the wave's records after repair differ from before only by approved changes and
     listed quality edits."""
 
     def setUp(self):
+        super().setUp()
         self.tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.tmp)
         self.before = write(self.tmp, "before.json", CORE)

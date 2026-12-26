@@ -16,14 +16,15 @@ local files, git and the tracker; it never calls Jev.
 Inputs
   --anchors A          anchors.json now; the baseline is ``git show <baseline-rev>:<A>``
   --baseline-rev REV   the commit holding anchors.json before the round
-  --plan-dir P         the plan folder (default: the folder holding A); runs are read from P/anchor-runs
+  --plan-dir P         the plan folder (default: the folder holding A); its runs are read from the session database
+  --repo R             the repository of the runs, needed when several repositories have runs in the phase
   --gate plan|dev      which runs to read (default plan): ``<gate>-*.json``; dry and fixture runs are skipped
   --item ID            limit to these items (repeatable; default every item with a run)
   --fixture-checks F   ``check-fixtures`` outputs, oldest first (repeatable): first and last per anchor
   --tuning-result F    tournament ``result_vars.json`` files, oldest first (repeatable)
   --drift-file F       the drift review JSON (assets/schemas/drift-review.schema.json)
-  --trace T            instead of the above: render a `jev_judge.py trace` file T as DIR/<name>.html (default name:
-                       T's stem) with one panel per record, anchor and coloured cell in DIR/<name>/ (templates/trace-panel.xhtml.j2,
+  --trace RUN_ID       instead of the above: render a `jev_judge.py trace` run from the session database as
+                       DIR/<name>.html with one panel per record, anchor and coloured cell in DIR/<name>/ (templates/trace-panel.xhtml.j2,
                        page templates/trace-report.html.j2); --anchors and --baseline-rev are then not used
   --fields P,...       with --trace: show only these record/anchor field paths (RECORD_FIELDS, ANCHOR_PANEL_FIELDS)
   --proposals P        with --trace: record-cleanup proposals (references/record-cleanup.md) as numbered panels on a
@@ -48,7 +49,7 @@ render of templates/change-report.html.j2, which receives only top-level arrays 
 the word-diff fragments are built here (escaped text inside <del>/<ins>).
 
 Output: one JSON envelope ``{success, data, error}`` on stdout. Exit 0 when the report was written, 2 with a
-typed error (VALIDATION.INPUT, SCRIPT.IO, GIT.BASELINE, DRIFT.INVALID, TRACE.INVALID, PROPOSALS.INVALID, PROPOSALS.NOT_READY,
+typed error (VALIDATION.INPUT, SCRIPT.IO, GIT.BASELINE, DRIFT.INVALID, RUNS.NONE, PROPOSALS.INVALID, PROPOSALS.NOT_READY,
 PROPOSALS.DROPPED_UNABSORBED, DEPENDENCY.SC_COMPOSE, RENDER.FAILED,
 SETTINGS.*, SCRIPT.INTERNAL), 130 on interrupt.
 """
@@ -77,7 +78,6 @@ SKILL_DIR = Path(__file__).resolve().parent.parent
 TEMPLATES = SKILL_DIR / "templates"
 DRIFT_SCHEMA = "plan-anchoring/drift-review/1"
 REPORT_SCHEMA = "plan-anchoring/change-report/1"
-TRACE_SCHEMA = "plan-anchoring/trace/2"
 TRACE_QUESTION_ORDER = ("relates", "serves", "exceeds", "conflicts")
 TRACE_DETAIL = ("exceeds", "conflicts")
 SEVERITIES = ("material", "minor")
@@ -415,25 +415,27 @@ def score(run: dict) -> dict:
     }
 
 
-def load_runs(runs_dir: Path, gate: str, items: Sequence[str]) -> Result[Dict[str, List[dict]], ToolError]:
-    """Real runs of ``gate`` per item id, oldest first (dry and fixture runs skipped)."""
-    if not runs_dir.is_dir():
-        return err("SCRIPT.IO", f"{runs_dir} is not a folder", "Pass --plan-dir holding anchor-runs/.")
+def load_runs(repo: str, project: str, gate: str, items: Sequence[str], *, guessed: bool) -> Result[Dict[str, List[dict]], ToolError]:
+    """Finished `judge` runs of ``gate`` in one phase per item id, oldest first; ``repo`` is needed when several
+    repositories have runs in a phase of that name. A ``guessed`` phase without any run is an error."""
+    import anchor_store  # needs the sc-decidr wheel; --verify-repair does not
+
+    store = anchor_store.open_tables()
+    found = store if isinstance(store, Err) else anchor_store.load_runs(
+        store.value, command="judge", repos=(repo,) if repo else (), projects=(project,))
+    if isinstance(found, Err):
+        return err(found.error.code, found.error.message, found.error.action)
+    if guessed and not found.value:
+        return err("RUNS.NONE", f"no finished judge run found for phase {project!r}, a name guessed from the folder because anchors.json has no `plan`",
+                   "Add `plan`, the phase the runs were recorded under, to anchors.json.")
+    repos = sorted({r["repo"] for r in found.value})
+    if len(repos) > 1:
+        return err("VALIDATION.INPUT", f"phase {project!r} has runs in several repositories: {', '.join(repos)}", "Pass --repo with one of them.")
     grouped: Dict[str, List[dict]] = {}
-    for path in sorted(runs_dir.glob(f"{gate}-*.json")):
-        doc = read_json(path, "run")
-        if isinstance(doc, Err):
-            return doc
-        run = doc.value
-        if not isinstance(run, dict) or run.get("gate") != gate or run.get("dry_run") or run.get("fixture"):
-            continue
-        item = str((run.get("item") or {}).get("id") or "")
-        if item and (not items or item in items):
-            run["_path"] = path.as_posix()
+    for run in (anchor_store.judged_run(r) for r in found.value if "item" in r["summary"]):
+        item = run["item"]["id"]
+        if run["gate"] == gate and (not items or item in items):
             grouped.setdefault(item, []).append(run)
-    for runs in grouped.values():
-        runs.sort(key=lambda r: (when(r.get("created_at")) or datetime.datetime.min.replace(tzinfo=datetime.timezone.utc),
-                                 r["_path"]))
     return Ok(grouped)
 
 
@@ -679,25 +681,18 @@ def overall_status(items: List[dict], drift: Optional[dict]) -> str:
 # ---------------------------------------------------------------- trace report
 
 
-def trace_problems(doc: Any) -> List[str]:
-    if not isinstance(doc, dict) or doc.get("schema") != TRACE_SCHEMA:
-        return [f"schema is not {TRACE_SCHEMA}"]
-    out = []
-    for key in ("anchors", "records", "cells"):
-        if not isinstance(doc.get(key), list):
-            out.append(f"{key} must be an array")
-    if out:
-        return out
-    anchors = {a.get("id") for a in doc["anchors"] if isinstance(a, dict)}
-    records = {r.get("id") for r in doc["records"] if isinstance(r, dict)}
-    for n, c in enumerate(doc["cells"], start=1):
-        if not isinstance(c, dict) or c.get("record") not in records or c.get("anchor") not in anchors or not isinstance(c.get("class"), str):
-            out.append(f"cell {n} must name a listed record and anchor and carry a class")
-        elif c["class"] not in ("none", "error") and not isinstance(c.get("p_yes"), dict):
-            out.append(f"cell {n} has no p_yes")
-    if doc.get("overlap") is not None and not isinstance(doc["overlap"], list):
-        out.append("overlap must be an array or null")
-    return out
+def load_trace(run_id: str) -> Result[dict, ToolError]:
+    """The trace document of one finished `trace` run, from the session database."""
+    import anchor_store
+
+    store = anchor_store.open_tables()
+    found = store if isinstance(store, Err) else anchor_store.finished_run(store.value, run_id, "trace")
+    if isinstance(found, Ok) and "schema" not in found.value["summary"]:
+        return err("RUNS.NONE", f"trace run {run_id!r} failed before it had a result", "Rerun `jev_judge.py trace`.")
+    answers = found if isinstance(found, Err) else anchor_store.answers_by_role(found.value)
+    if isinstance(answers, Err):
+        return err(answers.error.code, answers.error.message, answers.error.action)
+    return Ok(anchor_store.traced_run(found.value))
 
 
 # Which fields a panel shows, with human labels, in reading order: (label, dotted path[, style]). A client passes its own
@@ -1297,15 +1292,12 @@ def proposal_vars(n: int, p: dict, t: dict, records: Dict[str, dict], xref: Sequ
 
 
 def build_trace(args: argparse.Namespace, run: Runner) -> Result[dict, ToolError]:
-    """Render a trace file: a records x anchors grid page and one panel per coloured cell."""
-    doc = read_json(Path(args.trace), "trace file")
-    if isinstance(doc, Err):
-        return doc
-    problems = trace_problems(doc.value)
-    if problems:
-        return err("TRACE.INVALID", f"{args.trace} is not a usable trace file: " + "; ".join(problems[:5]),
-                   "Pass a file written by `jev_judge.py trace`.")
-    t = doc.value
+    """Render a trace run: a records x anchors grid page and one panel per coloured cell."""
+    loaded = load_trace(args.trace)
+    if isinstance(loaded, Err):
+        return loaded
+    t = loaded.value
+    snapshot = json.loads(json.dumps(t))  # before the annotations are merged into t
     subject = Path(str(t.get("anchors_path") or "")).parent.name or "records"
     where = report_location(args, "cleanup" if args.proposals else "trace", subject, place_warnings := [])
     if isinstance(where, Err):
@@ -1482,7 +1474,7 @@ def build_trace(args: argparse.Namespace, run: Runner) -> Result[dict, ToolError
         if isinstance(rendered, Err):
             return rendered
     # The trace holds every record as Raptor served it (the record snapshot) and each statement's git provenance.
-    sources = save_sources(panels_dir, [("trace.json", Path(args.trace))]
+    sources = save_sources(panels_dir, [("trace.json", snapshot)]
                            + ([("proposals.json", Path(args.proposals))] if args.proposals else [])
                            + ([("annotations.json", Path(args.annotations))] if args.annotations else []))
     if isinstance(sources, Err):
@@ -1690,10 +1682,10 @@ def build(args: argparse.Namespace, run: Runner = run_command) -> Result[dict, T
     if args.trace:
         return build_trace(args, run)
     if args.proposals or args.annotations or args.draft:
-        return err("VALIDATION.INPUT", "--proposals, --annotations and --draft need --trace", "Pass --trace <trace.json> with them.")
+        return err("VALIDATION.INPUT", "--proposals, --annotations and --draft need --trace", "Pass --trace <run_id> with them.")
     if not args.anchors or not args.baseline_rev:
         return err("VALIDATION.INPUT", "--anchors and --baseline-rev are required (or pass --trace)",
-                   "Pass --anchors <anchors.json> --baseline-rev <rev>, or --trace <trace.json>.")
+                   "Pass --anchors <anchors.json> --baseline-rev <rev>, or --trace <run_id>.")
     anchors = Path(args.anchors)
     if not anchors.is_file():
         return err("SCRIPT.IO", f"anchors file {anchors} does not exist", "Pass --anchors naming anchors.json.")
@@ -1733,7 +1725,9 @@ def build(args: argparse.Namespace, run: Runner = run_command) -> Result[dict, T
         if isinstance(loaded, Err):
             return loaded
         drift = loaded.value
-    runs = load_runs(plan_dir / "anchor-runs", args.gate, args.item)
+    named = (now_doc.value or {}).get("plan")
+    plan = str(named or plan_dir.name)
+    runs = load_runs(args.repo, plan, args.gate, args.item, guessed=not named)
     if isinstance(runs, Err):
         return runs
     warnings = place_warnings + [f"no {args.gate} run found for item {i}" for i in args.item if i not in runs.value]
@@ -1749,7 +1743,6 @@ def build(args: argparse.Namespace, run: Runner = run_command) -> Result[dict, T
         panels_dir.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
         return err("SCRIPT.IO", f"could not create {panels_dir}: {exc}", "Pass a writable --out folder.")
-    plan = str((now_doc.value or {}).get("plan") or plan_dir.name)
     code, head, _ = run(["git", "rev-parse", "--short", "HEAD"], root.value)
     commit = head.strip() if code == 0 else "unknown"
     generated = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
@@ -1830,7 +1823,7 @@ def build(args: argparse.Namespace, run: Runner = run_command) -> Result[dict, T
     files += [(f"drift-review.json", Path(args.drift_file))] if args.drift_file else []
     files += [(f"fixture-checks-{n}.json", Path(x)) for n, x in enumerate(args.fixture_checks, start=1)]
     files += [(f"tuning-result-{n}.json", Path(x)) for n, x in enumerate(args.tuning_result, start=1)]
-    files += [(Path(r["_path"]).name, Path(r["_path"])) for rs in runs.value.values() for r in rs]
+    files += [(f"{r['run_id']}.json", r) for rs in runs.value.values() for r in rs]
     sources = save_sources(panels_dir, files)
     if isinstance(sources, Err):
         return sources
@@ -1859,7 +1852,7 @@ def _parser() -> argparse.ArgumentParser:
                             formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--anchors", default="", help="anchors.json now (required unless --trace)")
     p.add_argument("--baseline-rev", default="", help="git revision holding anchors.json before the round (required unless --trace)")
-    p.add_argument("--trace", default="", help="render this `jev_judge.py trace` file instead of a change report")
+    p.add_argument("--trace", default="", help="the run_id `jev_judge.py trace` printed: render that trace instead of a change report")
     p.add_argument("--proposals", default="", help="with --trace: record-cleanup proposals JSON shown on the Proposed fixes tab")
     p.add_argument("--verify-repair", action="store_true", help="check a wave's repair against the owner's approvals: "
                    "--proposals P --before <Raptor index> --after <Raptor index> [--quality-edits Q]")
@@ -1874,8 +1867,9 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--guidance-url", default="", help="with --trace: where the Duplicates rows link for Correcting duplicates "
                    "(default: the installed references/record-trace.md)")
     p.add_argument("--fields", default="", help="with --trace: comma-separated field paths record and anchor panels show (default all listed)")
-    p.add_argument("--plan-dir", default="", help="plan folder holding anchor-runs/ (default: the folder holding --anchors)")
+    p.add_argument("--plan-dir", default="", help="plan folder that names the report (default: the folder holding --anchors)")
     p.add_argument("--gate", choices=("plan", "dev"), default="plan")
+    p.add_argument("--repo", default="", help="the repository of the runs, as the runs name it; needed when several have runs in this phase")
     p.add_argument("--item", action="append", default=[], help="plan item id; repeatable (default: every item with a run)")
     p.add_argument("--fixture-checks", action="append", default=[], metavar="FILE",
                    help="check-fixtures JSON output, oldest first; repeatable")
