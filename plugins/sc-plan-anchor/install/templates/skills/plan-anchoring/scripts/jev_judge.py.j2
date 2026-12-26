@@ -718,7 +718,7 @@ def cmd_update(args) -> Result[dict, ClientError]:
             a[key] = val
             changed.append(key)
     new_kind = getattr(args, "kind", None)
-    if new_kind is not None and new_kind != anchor_kind(a):
+    if new_kind is not None and new_kind != a.get("kind"):
         a["kind"] = new_kind
         changed.append("kind")
     fixtures = a.get("fixtures") if isinstance(a.get("fixtures"), dict) else {}
