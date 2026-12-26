@@ -349,16 +349,22 @@ def render_template(sc_compose: Any, template: Path, tracker: str, version: str)
     if tracker not in TRACKERS:
         raise ValueError(f"render_template got tracker {tracker!r}")  # caller bug: there is no neutral render
     template = template.resolve()
-    request = sc_compose.ComposeRequest(
+    policy_factory = getattr(sc_compose.ComposePolicy, "create", sc_compose.ComposePolicy)
+    request_factory = getattr(sc_compose.ComposeRequest, "create", sc_compose.ComposeRequest)
+    request = request_factory(
         str(template.parent), sc_compose.ComposeMode.file(str(template)),
         vars_input={"tracker": tracker, "version": version},
-        policy=sc_compose.ComposePolicy(strict_undeclared_variables=True))
+        policy=policy_factory(strict_undeclared_variables=True))
     try:
-        text = sc_compose.compose_file(request).rendered_text
-    except sc_compose.ScComposeError as exc:
+        rendered = sc_compose.compose_file(request)
+    except getattr(sc_compose, "ScComposeError", ()) as exc:
         detail = str(exc.args[0]) if exc.args else str(exc)
         return err("RENDER.FAILED", f"sc-compose could not render {template.name} for {tracker}: {detail}",
                    "Fix the template; tests/sc-plan-anchor/test_install.py renders every template.")
+    if isinstance(rendered, getattr(sc_compose, "ScError", ())):
+        return err("RENDER.FAILED", f"sc-compose could not render {template.name} for {tracker}: {rendered.message}",
+                   "Fix the template; tests/sc-plan-anchor/test_install.py renders every template.")
+    text = rendered.rendered_text
     if not text.endswith("\n"):
         text += "\n"
     return Ok(text)
