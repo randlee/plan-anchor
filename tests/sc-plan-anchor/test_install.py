@@ -821,7 +821,7 @@ class InstallTests(unittest.TestCase):
             return real(name)
 
         cases = [(missing, "not installed")]
-        cases += [(lambda name, found=found: found if name == "sc-decidr" else real(name), found) for found in ("0.4.1", "0.6.0", "0.7.0")]
+        cases += [(lambda name, found=found: found if name == "sc-decidr" else real(name), found) for found in ("0.4.1", "0.6.0", "0.6.1", "0.7.0")]
         for version, message in cases:
             with self.subTest(message=message), mock.patch.object(inst.metadata, "version", side_effect=version):
                 repo = TempRepo(self, beads="sqlite")
