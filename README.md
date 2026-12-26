@@ -86,7 +86,7 @@ Hermes distribution is likewise deferred; it has no marketplace manifest and thi
 | Need | For | Notes |
 | --- | --- | --- |
 | `python3` 3.11+ | everything | Scripts are standard-library only except `anchor_tracker.py` and `plan_anchor_settings.py` (PyYAML) and live `jev_judge.py` calls (`sc-decidr`) |
-| `sc-compose` CLI 1.8.0+ | tuning and report rendering | Install the [release binary](https://github.com/randlee/sc-compose/releases) with the commands in the installed reference; the PyPI wheel does not install this command |
+| `sc-compose` CLI 1.10.1+ | tuning and report rendering | Install the [release binary](https://github.com/randlee/sc-compose/releases) with the commands in the installed reference; the PyPI wheel does not install this command |
 | `sc-decidr` wheel | live Jev calls | Install the exact `SC_DECIDR_VERSION` recorded in the installed `scripts/decidr_client.py` from [PyPI](https://pypi.org/project/sc-decidr/) (`python3 -m pip install "sc-decidr==<SC_DECIDR_VERSION>"`); pip selects the platform wheel, and offline commands do not import it |
 | PyYAML 5.1+ | anchor tracker selection, live Jev calls | `python3 -m pip install pyyaml`; reads `.sc/plan-anchor/settings.yaml` |
 | `br` ([beads_rust](https://github.com/Dicklesworthstone/beads_rust)) 0.7.x, or `bd` ([beads](https://github.com/steveyegge/beads)) 1.x with an existing Dolt-backed `.beads/` | the bead tree and reading beads | `anchor_tracker.py resolve` selects one (see installation-and-troubleshooting); agents use it read-only; the skill creates anchor beads and posts comments from the main session |
@@ -248,7 +248,7 @@ Install the CLI from the Need table, then the test dependencies CI uses:
 ```bash
 SC_DECIDR_VERSION=$(sed -n 's/^sc_decidr_pin: //p' \
   plugins/sc-plan-anchor/install/templates/skills/plan-anchoring/scripts/decidr_client.py.j2)
-python3 -m pip install "jsonschema>=4,<5" "pyyaml>=5.1" "sc-compose>=1.8.0,<2" "sc-decidr==$SC_DECIDR_VERSION"
+python3 -m pip install "jsonschema>=4,<5" "pyyaml>=5.1" "sc-compose>=1.10.1" "sc-decidr==$SC_DECIDR_VERSION"
 python3 -m unittest discover -s tests/sc-plan-anchor -v
 ```
 

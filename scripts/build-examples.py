@@ -63,7 +63,7 @@ def installer():
 def sc_compose() -> str:
     binary = shutil.which("sc-compose")
     if binary is None:
-        die("the sc-compose CLI (1.8.0 or newer) must be on PATH (scripts/install_sc_compose_ci.py)")
+        die("the sc-compose CLI (1.10.1 or newer) must be on PATH (scripts/install_sc_compose_ci.py)")
     return binary
 
 
