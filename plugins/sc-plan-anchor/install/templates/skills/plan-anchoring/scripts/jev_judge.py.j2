@@ -2944,16 +2944,9 @@ def report_lines(run: dict, include_passing: bool = False) -> list:
 
 def stored_run(run_id: str, *, answers: bool = False) -> Result[dict, ClientError]:
     """One finished `judge` run from the tables; ``answers`` also reads Jev's answers from the session rows."""
-    store = anchor_store.open_tables()
-    if isinstance(store, Err):
-        return store
-    found = anchor_store.finished_run(store.value, run_id, "judge")
+    found = anchor_store.read_finished(run_id, "judge", answers=answers)
     if isinstance(found, Err):
         return found
-    if answers:
-        added = anchor_store.answers_by_role(found.value)
-        if isinstance(added, Err):
-            return added
     if "item" not in found.value["summary"]:  # the command failed before it had a verdict
         return Err(ClientError("RUNS.NONE", f"run {run_id} failed before it had a verdict", action="Run `judge` again."))
     return Ok(anchor_store.judged_run(found.value))
@@ -4466,15 +4459,9 @@ def job_key(job: decidr_client.BatchJob) -> tuple:
 
 def stored_tournament(run_id: str, jobs: list) -> Result[dict, ClientError]:
     """The recorded calls of one tournament run by (case, bundle, repeat), each proved to answer the request these inputs produce."""
-    store = anchor_store.open_tables()
-    if isinstance(store, Err):
-        return store
-    found = anchor_store.finished_run(store.value, run_id, "tournament")
+    found = anchor_store.read_finished(run_id, "tournament", answers=True)
     if isinstance(found, Err):
         return found
-    added = anchor_store.answers_by_role(found.value)
-    if isinstance(added, Err):
-        return added
     expected, indexed = {job_key(j): j for j in jobs}, {}
     for row in found.value["results"]:
         key = (row["item_id"], row["candidate_id"], row["repeat"])

@@ -210,9 +210,9 @@ REGISTRY = "registry.yaml"   # per-target file installed in the skill directory
 TEMPLATE_NAME_PREFIX = "name: sc-plan-anchor-"
 SC_COMPOSE_FLOOR = (1, 10, 1)
 SC_COMPOSE_SPEC = "sc-compose>=1.10.1"
-SC_DECIDR_FLOOR = (0, 6, 2)
-SC_DECIDR_CEILING = (0, 7, 0)
 SC_DECIDR_SPEC = "sc-decidr>=0.6.2,<0.7"
+SC_DECIDR_FLOOR, SC_DECIDR_CEILING = (tuple(map(int, (value + ".0.0").split(".")[:3]))
+                                     for value in re.findall(r"\d+(?:\.\d+)*", SC_DECIDR_SPEC))
 CLIENT = "scripts/decidr_client.py"   # rendered from the installed sc-decidr wheel's template, never committed here
 CLIENT_NAME = "plan-anchor"
 IGNORED = frozenset({"__pycache__", ".DS_Store"})

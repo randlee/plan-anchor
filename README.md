@@ -267,12 +267,12 @@ D=$(mktemp -d) && python3 plugins/sc-plan-anchor/install.py --dest "$D" --tracke
 S=$D/.claude/skills/plan-anchoring/scripts/jev_judge.py
 X=$D/.claude/skills/plan-anchoring/assets/examples
 python3 $S judge --anchors $X/anchors.example.json --gate plan --all --item-id smoke --item-file README.md \
-  --answers-file $X/answers.fixture.json --out /tmp/anchor-smoke.json && python3 $S report --run /tmp/anchor-smoke.json --format md
+  --answers-file $X/answers.fixture.json
 ```
 
 ## Status
 
-Version 0.16.1. The repository is a Claude, Codex and Cursor marketplace containing the `sc-plan-anchor` plugin, whose installer renders the shared skill body and harness-owned agent definitions into a folder. The offline suite runs on Linux, macOS and Windows in CI. [docs/experiments/2026-10-10-phase-h-jev-experiments.md](docs/experiments/2026-10-10-phase-h-jev-experiments.md) records the live measurements behind the gate design.
+Version 0.17.0. The repository is a Claude, Codex and Cursor marketplace containing the `sc-plan-anchor` plugin, whose installer renders the shared skill body and harness-owned agent definitions into a folder. The offline suite runs on Linux, macOS and Windows in CI. [docs/experiments/2026-10-10-phase-h-jev-experiments.md](docs/experiments/2026-10-10-phase-h-jev-experiments.md) records the live measurements behind the gate design.
 
 ## Versioning
 

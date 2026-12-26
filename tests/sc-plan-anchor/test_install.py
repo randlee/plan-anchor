@@ -813,6 +813,7 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(repo.snapshot(), {".beads/metadata.json": b'{"backend": "sqlite"}'})
 
     def test_missing_or_unsupported_sc_decidr_is_typed_error_and_writes_nothing(self):
+        self.assertIn(f'#   "{inst.SC_DECIDR_SPEC}",', (PLUGIN / "install.py").read_text(encoding="utf-8"))
         real = inst.metadata.version
 
         def missing(name):

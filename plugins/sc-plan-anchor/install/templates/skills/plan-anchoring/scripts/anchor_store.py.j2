@@ -163,6 +163,19 @@ def finished_run(store: Any, run_id: str, command: str) -> Result[dict, ClientEr
     return Ok(found.value[0])
 
 
+def read_finished(run_id: str, command: str, *, answers: bool = False, check=None) -> Result[dict, ClientError]:
+    """Open the tables, read one run and optionally load its session answers."""
+    store = open_tables()
+    found = store if isinstance(store, Err) else finished_run(store.value, run_id, command)
+    if isinstance(found, Err):
+        return found
+    if check and (error := check(found.value)) is not None:
+        return Err(error)
+    if answers and isinstance(added := answers_by_role(found.value), Err):
+        return added
+    return found
+
+
 def judged_run(run: dict) -> dict:
     """A loaded `judge` run in the shape `judge` prints: its facts (gate, item, summary, ...) and one row per anchor."""
     models = [s.get("model_answered") for r in run["results"] for s in r["sessions"]]

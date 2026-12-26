@@ -685,13 +685,11 @@ def load_trace(run_id: str) -> Result[dict, ToolError]:
     """The trace document of one finished `trace` run, from the session database."""
     import anchor_store
 
-    store = anchor_store.open_tables()
-    found = store if isinstance(store, Err) else anchor_store.finished_run(store.value, run_id, "trace")
-    if isinstance(found, Ok) and "schema" not in found.value["summary"]:
-        return err("RUNS.NONE", f"trace run {run_id!r} failed before it had a result", "Rerun `jev_judge.py trace`.")
-    answers = found if isinstance(found, Err) else anchor_store.answers_by_role(found.value)
-    if isinstance(answers, Err):
-        return err(answers.error.code, answers.error.message, answers.error.action)
+    found = anchor_store.read_finished(run_id, "trace", answers=True, check=lambda run:
+        anchor_store.ClientError("RUNS.NONE", f"trace run {run_id!r} failed before it had a result",
+                                 action="Rerun `jev_judge.py trace`.") if "schema" not in run["summary"] else None)
+    if isinstance(found, Err):
+        return err(found.error.code, found.error.message, found.error.action)
     return Ok(anchor_store.traced_run(found.value))
 
 
