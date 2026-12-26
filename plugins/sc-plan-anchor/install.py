@@ -3,7 +3,7 @@
 # requires-python = ">=3.11"
 # dependencies = [
 #   "pyyaml>=5.1",
-#   "sc-compose>=1.8.0,<2",
+#   "sc-compose>=1.10.1",
 # ]
 # ///
 """Install plan-anchor (the plan-anchoring skill and its agents) into a folder, rendered for one tracker.
@@ -207,9 +207,8 @@ TRACKERS = ("br", "bd")
 RENDERINGS = TRACKERS
 REGISTRY = "registry.yaml"   # per-target file installed in the skill directory
 TEMPLATE_NAME_PREFIX = "name: sc-plan-anchor-"
-SC_COMPOSE_FLOOR = (1, 8, 0)
-SC_COMPOSE_CEILING_MAJOR = 2
-SC_COMPOSE_SPEC = "sc-compose>=1.8.0,<2"
+SC_COMPOSE_FLOOR = (1, 10, 1)
+SC_COMPOSE_SPEC = "sc-compose>=1.10.1"
 IGNORED = frozenset({"__pycache__", ".DS_Store"})
 ERROR_EXIT = 2
 NO_DATA_MIGRATION = (
@@ -335,7 +334,7 @@ def check_sc_compose() -> Result[Any, ToolError]:
         return err("DEPENDENCY.SC_COMPOSE", f"the sc-compose wheel version is unknown: {type(exc).__name__}", action)
     parts = re.match(r"([0-9]+)\.([0-9]+)\.([0-9]+)", version)
     triple = tuple(int(p) for p in parts.groups()) if parts else None
-    if triple is None or triple < SC_COMPOSE_FLOOR or triple[0] >= SC_COMPOSE_CEILING_MAJOR:
+    if triple is None or triple < SC_COMPOSE_FLOOR:
         return err("DEPENDENCY.SC_COMPOSE", f"the sc-compose wheel is {version}; this installer needs {SC_COMPOSE_SPEC}",
                    action, data={"version": version})
     return Ok(module)
@@ -349,16 +348,15 @@ def render_template(sc_compose: Any, template: Path, tracker: str, version: str)
     if tracker not in TRACKERS:
         raise ValueError(f"render_template got tracker {tracker!r}")  # caller bug: there is no neutral render
     template = template.resolve()
-    request = sc_compose.ComposeRequest(
+    request = sc_compose.ComposeRequest.create(
         str(template.parent), sc_compose.ComposeMode.file(str(template)),
         vars_input={"tracker": tracker, "version": version},
-        policy=sc_compose.ComposePolicy(strict_undeclared_variables=True))
-    try:
-        text = sc_compose.compose_file(request).rendered_text
-    except sc_compose.ScComposeError as exc:
-        detail = str(exc.args[0]) if exc.args else str(exc)
-        return err("RENDER.FAILED", f"sc-compose could not render {template.name} for {tracker}: {detail}",
+        policy=sc_compose.ComposePolicy.create(strict_undeclared_variables=True))
+    rendered = sc_compose.compose_file(request)
+    if isinstance(rendered, sc_compose.ScError):
+        return err("RENDER.FAILED", f"sc-compose could not render {template.name} for {tracker}: {rendered.message}",
                    "Fix the template; tests/sc-plan-anchor/test_install.py renders every template.")
+    text = rendered.rendered_text
     if not text.endswith("\n"):
         text += "\n"
     return Ok(text)
