@@ -215,9 +215,11 @@ class Project:
     def runner(self, argv, cwd):
         self.calls.append(argv)
         if argv[0] == cr.TRACKER and argv[1] == "show":
-            if argv[2] == "ex-1":
-                return 0, json.dumps([ITEM_NOW]), ""
-            return 1, "", f"issue {argv[2]} not found"
+            items = argv[2:-1]
+            found = [ITEM_NOW for item in items if item == "ex-1"]
+            if found or len(items) > 1:
+                return 0, json.dumps(found), ""
+            return 1, "", f"issue {items[0]} not found"
         if argv[0] == "bd" and argv[1] == "history" and argv[2] == "ex-1":
             return 0, json.dumps([
                 {"CommitDate": "2026-10-09T12:00:00Z", "Issue": ITEM_BEFORE},
@@ -336,6 +338,11 @@ class EndToEndTests(JevTestCase):
         if TEST_TRACKER == "bd":
             self.assertIn(["bd", "history", "ex-1", "--json"], project.calls)
         else:
+            self.assertIn(["br", "show", "ex-1", "ex-2", "--json"], project.calls)
+            self.assertIn(["br", "show", "ex-2", "--json"], project.calls)  # missing in the batch falls back per item
+            issue_logs = [c for c in project.calls if c[:2] == ["git", "log"] and ".beads/issues.jsonl" in c]
+            issue_snapshots = [c for c in project.calls if c[:2] == ["git", "show"] and c[2].endswith(":.beads/issues.jsonl")]
+            self.assertEqual((len(issue_logs), len(issue_snapshots)), (1, 1))
             self.assertTrue(any(c[:2] == ["git", "show"] and c[2].endswith(":.beads/issues.jsonl") for c in project.calls))
 
     def test_issue_url_template_links_every_id(self):

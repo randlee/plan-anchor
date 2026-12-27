@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.17.3 — 2026-12-27
+
+- Remove unused script code and consolidate tracker, CLI, and record helpers.
+- Shape reports no longer reduce fenced code or report reduction size.
+
 ## 0.17.2 — 2026-12-27
 
 - Share settings validation between the installer and the installed script, report errors from every rendering stage, and render announcement dates on Windows.

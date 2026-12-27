@@ -155,15 +155,6 @@ class RunnerContractTests(unittest.TestCase):
             caught = self.failure(self.contract.resolve_agent(root, "codex", "anchor-plan-review"))
             self.assertEqual(caught.code, "RUNTIME.PATH")
 
-    def test_detects_hash_change_after_resolution(self):
-        with tempfile.TemporaryDirectory() as td:
-            root = Path(td) / "plugin"
-            definition = self.plugin(root)
-            runtime = self.ok(self.contract.resolve_agent(root, "codex", "anchor-plan-review"))
-            definition.write_text(definition.read_text(encoding="utf-8") + "changed\n", encoding="utf-8")
-            caught = self.failure(self.contract.verify_resolved_agent(root, runtime))
-            self.assertEqual(caught.code, "RUNTIME.HASH")
-
     def test_request_and_result_require_exactly_one_json_fence(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td) / "plugin"

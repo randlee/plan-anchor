@@ -703,6 +703,11 @@ class BeadBatchTests(TournamentCase):
         self.assertEqual(out, "".join(json.dumps(x, ensure_ascii=False) + "\n" for x in expected))
         verbs = {line.split()[0] for line in self.calls.read_text(encoding="utf-8").splitlines()}
         self.assertLessEqual(verbs, {"show", "children"})  # reads only
+        calls = self.calls.read_text(encoding="utf-8").splitlines()
+        self.assertIn("show ex-7 ex-8 --json", calls)
+        self.assertIn("children ex-q --json" if TEST_TRACKER == "bd" else "show ex-c1 ex-c2 ex-c3 --json", calls)
+        self.assertNotIn("show ex-c1 --json", calls)
+        self.assertNotIn("show ex-c3 --json", calls)
 
     def test_without_candidates_only_the_question_bead_is_judged(self):
         code, out = self.bead_batch("--emit")
