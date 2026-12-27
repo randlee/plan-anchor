@@ -14,6 +14,7 @@ import io
 import json
 import os
 from pathlib import Path
+import subprocess
 from child_support import run_test_child
 import sys
 import tempfile
@@ -705,7 +706,12 @@ class BeadBatchTests(TournamentCase):
         verbs = {line.split()[0] for line in self.calls.read_text(encoding="utf-8").splitlines()}
         self.assertLessEqual(verbs, {"show", "children"})  # reads only
         calls = self.calls.read_text(encoding="utf-8").splitlines()
-        self.assertIn("show ex-7 ex-8 --json", calls)
+        if TEST_TRACKER == "bd":
+            self.assertIn("show ex-7 --json", calls)
+            self.assertIn("show ex-8 --json", calls)
+            self.assertNotIn("show ex-7 ex-8 --json", calls)
+        else:
+            self.assertIn("show ex-7 ex-8 --json", calls)
         self.assertIn("children ex-q --json" if TEST_TRACKER == "bd" else "show ex-c1 ex-c2 ex-c3 --json", calls)
         self.assertNotIn("show ex-c1 --json", calls)
         self.assertNotIn("show ex-c3 --json", calls)
@@ -751,6 +757,37 @@ class BeadBatchTests(TournamentCase):
         self.put("bin/beads.json", dict(self.BEADS, **{"ex-c1": child}))
         code, out = self.bead_batch("--candidates", "--emit")
         self.assertEqual((code, out["error"]["code"]), (2, "TRACKER.READ"), out)
+
+    def _reader_run_after_batch_error(self, argv, **kwargs):
+        self.reader_calls.append(argv[1:-1])
+        ids = argv[2:-1]
+        if len(ids) > 1:
+            return subprocess.CompletedProcess(argv, 1, "", "one id is unknown")
+        bead_id = ids[0]
+        if bead_id == "missing":
+            return subprocess.CompletedProcess(argv, 1, "", f"unknown bead {bead_id}")
+        return subprocess.CompletedProcess(argv, 0, json.dumps({"id": bead_id}), "")
+
+    def test_show_many_batch_error_reports_the_bad_id_from_its_single_read(self):
+        self.reader_calls = []
+        reader = jj.TrackerReader(TEST_TRACKER, Path.cwd(), run=self._reader_run_after_batch_error)
+        result = reader.show_many(["good", "missing"])
+        self.assertIsInstance(result, jj.Err)
+        self.assertIn("missing", result.error.message)
+        if TEST_TRACKER == "br":
+            self.assertEqual(self.reader_calls, [["show", "good", "missing"], ["show", "good"], ["show", "missing"]])
+        else:
+            self.assertEqual(self.reader_calls, [["show", "good"], ["show", "missing"]])
+
+    def test_show_many_batch_error_reads_all_ids_individually(self):
+        self.reader_calls = []
+        reader = jj.TrackerReader(TEST_TRACKER, Path.cwd(), run=self._reader_run_after_batch_error)
+        result = reader.show_many(["good-a", "good-b"])
+        self.assertIsInstance(result, jj.Ok)
+        self.assertEqual(result.value, {"good-a": {"id": "good-a"}, "good-b": {"id": "good-b"}})
+        expected = [["show", "good-a", "good-b"], ["show", "good-a"], ["show", "good-b"]] if TEST_TRACKER == "br" else [
+            ["show", "good-a"], ["show", "good-b"]]
+        self.assertEqual(self.reader_calls, expected)
 
 
 if __name__ == "__main__":

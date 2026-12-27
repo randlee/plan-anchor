@@ -524,8 +524,8 @@ def best_similarity(statement_a: str, statement_b: str) -> float:
     return jaccard(tokens(statement_a), tokens(statement_b))
 
 
-def similar_anchors(anchors: list, statement: str, quote: str, floor: float = SIMILAR_REPORT_FLOOR) -> list:
-    """Existing proposed/locked/promoted anchors whose statement or quote is similar to the new text, best first."""
+def similar_anchors(anchors: list, statement: str, floor: float = SIMILAR_REPORT_FLOOR) -> list:
+    """Existing proposed/locked/promoted anchors with similar statements, best first."""
     found = []
     for a in anchors:
         if not isinstance(a, dict) or a.get("status") not in ("proposed", "locked", "promoted"):
@@ -623,7 +623,7 @@ def cmd_add(args) -> Result[dict, ClientError]:
             return refusal(linted.error, "added", path=args.anchors, lint={"warnings": lint_statement(statement, quote, args.source_type)})
         return linted
     warnings = linted.value
-    similar = similar_anchors(anchors, statement, quote)
+    similar = similar_anchors(anchors, statement)
     candidates = [s for s in similar if s["jaccard"] >= DUPLICATE_JACCARD]
     if candidates and not args.allow_similar:
         names = ", ".join(f"{s['id']} (jaccard {s['jaccard']}, {s['field']})" for s in candidates)
@@ -3782,13 +3782,13 @@ class TrackerReader:
                     action="Check the bead id with `{{ tracker }} show <id>`.")
 
     def show_many(self, bead_ids: list) -> Result[dict, ClientError]:
-        """Read requested item beads in one tracker call, falling back per omitted id."""
+        """Read requested beads in a batch when available, then read missing ids alone."""
+{% if tracker == "br" %}
         got = self._json(["show", *bead_ids, "--json"], "{{ tracker }} show <items>")
-        if isinstance(got, Err):
-            return got
-        values = got.value if isinstance(got.value, list) else [got.value]
-        found = {value["id"]: value for value in values
-                 if isinstance(value, dict) and isinstance(value.get("id"), str) and value["id"] in bead_ids}
+        found = ({v["id"]: v for v in (got.value if isinstance(got.value, list) else [got.value]) if isinstance(v, dict) and isinstance(v.get("id"), str) and v["id"] in bead_ids} if isinstance(got, Ok) else {})
+{% elif tracker == "bd" %}
+        found = {}
+{% endif %}
         for bead_id in bead_ids:
             if bead_id not in found:
                 fallback = self.show(bead_id)
