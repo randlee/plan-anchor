@@ -56,7 +56,7 @@ def ask(body):
     opened = jj.decidr_client.open_run('judge', model='jev', timeout_secs=120)
     if not opened['ok']:
         return jj.Err(opened['error'])
-    outcome = jj.call_jev(opened['value'], body)
+    outcome = jj.send_cell_jobs(opened['value'], [body])[0]
     jj.decidr_client.close_run(opened['value'])
     return outcome
 

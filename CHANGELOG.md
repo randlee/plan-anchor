@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.18.1 — 2026-12-27
+
+- Send plan-anchor judge, fixture, dedupe, and rubric requests in bounded batches.
+
 ## 0.18.0 — 2026-12-27
 
 - Use sc-decidr 0.6.4 shared judging and common result tables. Existing 0.17.1 runs are copied from plan-anchor-specific tables into the common tables when opened; the old tables stay, and older installs do not see new runs.

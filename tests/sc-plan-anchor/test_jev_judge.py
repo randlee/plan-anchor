@@ -1,8 +1,4 @@
-"""Unit tests for scripts/jev_judge.py. Standard library only; no network is ever touched.
-
-The Jev transport (`jev_judge.call_jev`) is replaced with a stub, so these tests prove the deterministic
-half of the skill (IDs, gating, policy, coverage, diffs, reports), not Jev's own behaviour.
-"""
+"""Unit tests for scripts/jev_judge.py. Standard library only; Jev replies use the controlled loopback seam."""
 from jev_test_support import wheel_line, context_overflow_line
 import contextlib
 import datetime as _dt
@@ -12,8 +8,10 @@ import json
 import os
 from pathlib import Path
 import sys
+import threading
 import tempfile
 import unittest
+import weakref
 from unittest import mock
 from child_support import run_test_child
 
@@ -22,7 +20,7 @@ SKILL = ROOT / "plugins" / "sc-plan-anchor" / "install" / "templates" / "skills"
 from layout_support import SCRIPTS  # noqa: E402 - the scripts as installed for one tracker
 sys.path.insert(0, str(SCRIPTS))
 import jev_judge as jj  # noqa: E402
-from jev_test_support import JevTestCase, LoopbackRun, core_run, PLAN_QS, QUOTE, STATEMENT, anchor, record, run_cli, test_environment, write  # noqa: E402
+from jev_test_support import BACKSTOP_SECONDS, JevTestCase, LOOPBACK, LoopbackRun, core_run, PLAN_QS, QUOTE, STATEMENT, anchor, record, run_cli, test_environment, write  # noqa: E402
 
 PLAN_ROLES = {"relevance": "relevant", "compliance": "addressed", "conflict": "contradicted"}
 DEV_ROLES = {"relevance": "relevant", "compliance": "implemented", "conflict": "violated", "evidence": "evidenced"}
@@ -220,12 +218,12 @@ class CredentialLookupTests(JevTestCase):
     BODY = {"model": "jev", "state": {}, "questions": PLAN_QS["questions"]}
 
     def ask(self, got, **options):
-        """One `call_jev` on a real Run whose reply is ``got``."""
+        """One batched cell request on a real Run whose reply is ``got``."""
         with consented(), mock.patch("jev_test_support.reply", return_value=got) as sent:
             run = jj.decidr_client.open_run("judge", model="jev", timeout_secs=45)["value"]
-            result = jj.call_jev(run, self.BODY, **options)
+            result = jj.send_cell_jobs(run, [self.BODY], **options)[0]
             jj.decidr_client.close_run(run)
-        return result, sent
+        return (jj.Ok(result.value[0]) if isinstance(result, jj.Ok) else result), sent
 
     def test_wheel_categories_have_specific_codes_and_actions(self):
         cases = {
@@ -242,19 +240,17 @@ class CredentialLookupTests(JevTestCase):
                 self.assertEqual(result.message, "controlled failure")
                 self.assertFalse(result.retryable)
 
-    def test_client_errors_have_correct_actions_for_single_and_batch(self):
+    def test_client_errors_have_correct_actions_for_batch(self):
         cases = {
             "DECIDR.INVALID_RESULT": "invalid sc-decidr result",
             "DEPENDENCY.SC_DECIDR": "Install sc-decidr",
         }
         for code, action in cases.items():
-            for batch in (False, True):
-                with self.subTest(code=code, batch=batch), \
-                        mock.patch.object(jj.decidr_client, "call_batch_results" if batch else "call_result",
-                                          return_value={"ok": False, "error": jj.ClientError(code, "controlled failure", action=action)}):
-                    error = failure(jj.send_jobs(None, []) if batch else jj.call_jev(None, self.BODY))
-                    self.assertEqual((error.code, error.message), (code, "controlled failure"))
-                    self.assertIn(action, error.action)
+            with self.subTest(code=code), mock.patch.object(jj.decidr_client, "call_batch_results",
+                    return_value={"ok": False, "error": jj.ClientError(code, "controlled failure", action=action)}):
+                error = failure(jj.send_cell_jobs(None, [self.BODY])[0])
+                self.assertEqual((error.code, error.message), (code, "controlled failure"))
+                self.assertIn(action, error.action)
 
     def test_remote_preflight_checks_consent_without_reading_credentials(self):
         args = mock.Mock(repository_root=".")
@@ -713,6 +709,8 @@ class DedupeTests(JevTestCase):
                               out["data"]["pairs"][0]["jev"]["attempts"]), ("DECIDR.RATE_LIMITED", 4))
             self.assertEqual(len(t.bodies), 1)
             self.assertEqual(t.bodies[0]["state"]["a"]["id"], "ANC-001")
+            self.assertIsNone(LoopbackRun.options[-1]["cache"])  # preserve the Run's default cache policy
+            self.assertEqual(LoopbackRun.options[-1]["workers"], jj.WORKERS)
             t = Transport(http(401))
             with live(), stub_client(t):
                 code, out = run_cli(["dedupe", "--anchors", path, "--jev"])
@@ -1076,6 +1074,12 @@ class KindTests(JevTestCase):
                              (0, [], ["deterministic_only", "deterministic_only"], [None, None]))
             self.assertEqual(jj.SEVERITY["deterministic_only"], jj.SEVERITY["not_applicable"] + 1)
             self.assertNotIn("deterministic_only", jj.FAILING)
+
+    def test_only_structural_plan_cells_do_not_send_an_empty_batch(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(jj.decidr_client, "call_batch_results") as batch:
+            j = Judged(d, Transport(), anchors=[anchor(kind="structural", deterministic_check="check the schema")])
+        self.assertEqual((j.code, j.result["verdict"]), (0, "deterministic_only"))
+        batch.assert_not_called()
 
     def test_prohibition_via_record_and_fixture(self):
         with tempfile.TemporaryDirectory() as d:
@@ -1717,9 +1721,46 @@ class TransportPolicyTests(JevTestCase):
 
     def test_credential_and_validation_errors_are_not_retried(self):
         with tempfile.TemporaryDirectory() as d:
-            t = Transport(http(401))
-            j = Judged(d, t, anchors=[anchor(), anchor("ANC-002")])
-        self.assertEqual((j.code, j.out["error"]["code"], len(t.bodies)), (2, "AUTH.CREDENTIALS", 1))
+            four_arrived, canceled, lock = threading.Event(), threading.Event(), threading.Lock()
+            count = 0
+
+            def held_reply(body):
+                nonlocal count
+                with lock:
+                    count += 1
+                    if count == 4:
+                        four_arrived.set()
+                self.assertTrue(four_arrived.wait(BACKSTOP_SECONDS))
+                if body["state"]["anchor"]["id"] == "ANC-001":
+                    return 401, {"error": {"message": "controlled credential refusal"}}
+                self.assertTrue(canceled.wait(BACKSTOP_SECONDS))
+                return 200, {"model": "jev-loopback", "answers": {}, "usage": {}}
+
+            class ObservedRun:
+                def __init__(self, run):
+                    self.run = run
+
+                def __getattr__(self, name):
+                    return getattr(self.run, name)
+
+                def cancel(self):
+                    try:
+                        return self.run.cancel()
+                    finally:
+                        canceled.set()
+
+            with live():
+                LOOPBACK.respond = held_reply
+                opened = jj.decidr_client.open_run("judge", model="jev", timeout_secs=30, workers=4)
+                run = ObservedRun(opened["value"]._run)
+                bodies = [{"model": "jev", "questions": {}, "state": {"anchor": {"id": f"ANC-{i:03d}"}}}
+                          for i in range(1, 7)]
+                outcomes = jj.send_cell_jobs(run, bodies)
+                jj.decidr_client.close_run(run)
+                LOOPBACK.respond = None
+        self.assertEqual(len(LOOPBACK.received), 4)
+        self.assertTrue(canceled.is_set())
+        self.assertEqual(outcomes[0].error.code, "AUTH.CREDENTIALS")
         with tempfile.TemporaryDirectory() as d:
             t = Transport(http(422, "questions.addressed.criteria must be an object"))
             j = Judged(d, t)
@@ -1739,6 +1780,140 @@ class TransportPolicyTests(JevTestCase):
                          [["ANC-001", "error"], ["ANC-002", "satisfied"]])
         self.assertEqual(self.rows("SELECT status FROM result_runs"), [["failed"]])
         self.assertEqual([r["verdict"] for r in j.run["results"]], ["satisfied", "error"])  # severity order: error sorts last
+
+
+class BatchAbortPreservesRowsTests(JevTestCase):
+    def records(self, values):
+        records = []
+        for index, value in enumerate(values):
+            if isinstance(value, str):
+                error = jj.ClientError(value, "controlled batch stop", attempts=1)
+                records.append({"ok": False, "error": error, "attempts": 1})
+            else:
+                answers = value
+                records.append({"ok": True, "model_answered": "jev-controlled", "value": answers, "usage": {},
+                                "attempts": 1, "session_id": f"session-{index}"})
+        return {"ok": True, "value": records}
+
+    def test_batch_adapter_accepts_the_real_pyo3_run(self):
+        opened = jj.decidr_client.open_run("judge", model="loopback", timeout_secs=30, workers=4)
+        self.assertTrue(opened["ok"], opened)
+        run = opened["value"]._run._run
+        with self.assertRaises(TypeError):
+            weakref.ref(run)
+        try:
+            with mock.patch.object(jj.decidr_client, "call_batch_results", return_value=self.records([plan_answers()])):
+                outcomes = jj.send_cell_jobs(run, [{"model": "loopback", "questions": PLAN_QS["questions"], "state": {}}])
+            self.assertIsInstance(outcomes[0], jj.Ok)
+            self.assertEqual(outcomes[0].value[0]["model"], "jev-controlled")
+        finally:
+            self.assertTrue(jj.decidr_client.close_run(opened["value"])["ok"])
+
+    def test_check_fixtures_keeps_rows_before_auth(self):
+        anchors = write(self.home, "anchors.json", record(anchor(fixtures={"pass": ["one", "two", "three"]})))
+        saved_rows = []
+        insert_run = jj.anchor_store.insert_run
+
+        def save_rows(store, record, status):
+            saved_rows.append(record.results)
+            return insert_run(store, record, status)
+
+        with live(), mock.patch.object(jj.decidr_client, "call_batch_results",
+                                       return_value=self.records([plan_answers(), plan_answers(comp="no"), "AUTH.CREDENTIALS"])), \
+                mock.patch.object(jj.anchor_store, "insert_run", save_rows):
+            code, out = run_cli(["check-fixtures", "--anchors", anchors, "--gate", "plan", "--id", "ANC-001"])
+        self.assertEqual((code, out["error"]["code"]), (2, "AUTH.CREDENTIALS"))
+        self.assertEqual([row["item_id"] for row in saved_rows[0]], ["fixture:ANC-001:pass:1", "fixture:ANC-001:pass:2"])
+
+    def test_dedupe_keeps_rows_before_auth(self):
+        anchors = [anchor(f"ANC-{i:03d}", statement=f"The project copies public crate {i}.", quote=f"copy crate {i}")
+                   for i in range(1, 5)]
+        path = write(self.home, "anchors.json", record(*anchors))
+        saved_rows = []
+        insert_run = jj.anchor_store.insert_run
+
+        def save_rows(store, record, status):
+            saved_rows.append(record.results)
+            return insert_run(store, record, status)
+
+        with live(), mock.patch.object(jj.decidr_client, "call_batch_results",
+                return_value=self.records([{jj.DEDUPE_QUESTION: answer("yes")}, {jj.DEDUPE_QUESTION: answer("yes")},
+                                           "AUTH.CREDENTIALS"] + [jj.CANCELED] * 3)), \
+                mock.patch.object(jj.anchor_store, "insert_run", save_rows):
+            code, out = run_cli(["dedupe", "--anchors", path, "--threshold", "0", "--jev"])
+        self.assertEqual((code, out["error"]["code"]), (2, "AUTH.CREDENTIALS"))
+        self.assertEqual([row["item_id"] for row in saved_rows[0]], ["ANC-001", "ANC-001"])
+
+    def test_rubric_keeps_confirmed_rows_before_auth(self):
+        anchors = [anchor(f"ANC-{i:03d}", statement=f"The service creates event {i}.", quote=f"creates event {i}")
+                   for i in range(1, 5)]
+        path = write(self.home, "anchors.json", record(*anchors))
+        first = self.records([rubric_answers()] * 4)
+        second = self.records([rubric_answers(), rubric_answers(), "AUTH.CREDENTIALS", jj.CANCELED])
+        saved_rows = []
+        insert_run = jj.anchor_store.insert_run
+
+        def save_rows(store, record, status):
+            saved_rows.append(record.results)
+            return insert_run(store, record, status)
+
+        with live(), mock.patch.object(jj.decidr_client, "call_batch_results", side_effect=[first, second]), \
+                mock.patch.object(jj.anchor_store, "insert_run", save_rows):
+            code, out = run_cli(["rubric", "--anchors", path, "--all"])
+        self.assertEqual((code, out["error"]["code"]), (2, "AUTH.CREDENTIALS"))
+        self.assertEqual([row["item_id"] for row in saved_rows[0]], ["ANC-001", "ANC-002"])
+
+    def test_each_command_starts_four_requests_before_auth(self):
+        for mode in ("judge", "check-fixtures", "dedupe", "rubric"):
+            with self.subTest(mode=mode):
+                directory = Path(self.home) / mode
+                directory.mkdir()
+                if mode == "judge":
+                    path = write(directory, "anchors.json", record(*(anchor(f"ANC-{i:03d}") for i in range(1, 7))))
+                    item = write(directory, "item.txt", "The project copies its public crates.")
+                    argv = ["judge", "--anchors", path, "--gate", "plan", "--item-id", "item", "--item-file", item, "--all"]
+                elif mode == "check-fixtures":
+                    path = write(directory, "anchors.json", record(anchor(fixtures={"pass": [f"sentence {i}" for i in range(6)]})))
+                    argv = ["check-fixtures", "--anchors", path, "--gate", "plan", "--id", "ANC-001"]
+                elif mode == "dedupe":
+                    path = write(directory, "anchors.json", record(*(anchor(f"ANC-{i:03d}", statement=f"The project copies crate {i}.", quote=f"copies crate {i}") for i in range(1, 5))))
+                    argv = ["dedupe", "--anchors", path, "--threshold", "0", "--jev"]
+                else:
+                    path = write(directory, "anchors.json", record(*(anchor(f"ANC-{i:03d}", statement=f"The service creates event {i}.", quote=f"creates event {i}") for i in range(1, 5))))
+                    argv = ["rubric", "--anchors", path, "--all"]
+                arrived, canceled, lock = threading.Event(), threading.Event(), threading.Lock()
+                count = 0
+
+                def held_reply(_body):
+                    nonlocal count
+                    with lock:
+                        order = count
+                        count += 1
+                        if count == 4:
+                            arrived.set()
+                    self.assertTrue(arrived.wait(BACKSTOP_SECONDS))
+                    if order == 0:
+                        return 401, {"error": {"message": "controlled credential refusal"}}
+                    self.assertTrue(canceled.wait(BACKSTOP_SECONDS))
+                    return 200, {"model": "jev-loopback", "answers": {}, "usage": {}}
+
+                original_cancel = LoopbackRun.cancel
+
+                def observed_cancel(run):
+                    try:
+                        return original_cancel(run)
+                    finally:
+                        canceled.set()
+
+                def real_batch(run, requests, *, on_result, cache=None):
+                    return run._run.send_batch(requests, on_result=on_result, cache=cache)
+
+                LOOPBACK.received.clear()
+                LOOPBACK.respond = held_reply
+                with live(), mock.patch.object(LoopbackRun, "cancel", observed_cancel), mock.patch.object(LoopbackRun, "send_batch", real_batch):
+                    code, out = run_cli(argv)
+                LOOPBACK.respond = None
+                self.assertEqual((code, out["error"]["code"], len(LOOPBACK.received)), (2, "AUTH.CREDENTIALS", 4))
 
     def test_model_answered_is_recorded(self):
         with tempfile.TemporaryDirectory() as d:
@@ -1939,11 +2114,19 @@ class CheckFixturesTests(JevTestCase):
         with env(), consented():
             code, out = self.check("--id", "ANC-001")
         self.assertEqual(out["error"]["code"], "AUTH.CREDENTIALS")
-        t = Transport({"model": "jev", "answers": plan_answers()}, {"model": "jev", "answers": plan_answers(comp="no")},
-                      {"model": "jev", "answers": plan_answers(conf="yes")})
-        with live(), stub_client(t):
+        t = Transport({"model": "jev-pass", "answers": plan_answers()}, {"model": "jev-fail-1", "answers": plan_answers(comp="no")},
+                      {"model": "jev-fail-2", "answers": plan_answers(conf="yes")})
+        models = []
+        assemble_run = jj.assemble_run
+
+        def capture_model(*args, **kwargs):
+            models.append(args[6])
+            return assemble_run(*args, **kwargs)
+
+        with live(), stub_client(t), mock.patch.object(jj, "assemble_run", capture_model):
             code, out = run_cli(["check-fixtures", "--anchors", self.anchors, "--gate", "plan", "--id", "ANC-001"])
         self.assertEqual(code, 0)
+        self.assertEqual(models, ["jev-pass", "jev-fail-1", "jev-fail-2"])
         self.assertEqual([c["verdict"] for c in out["data"]["checks"]], ["satisfied", "not_addressed", "contradicted"])
         self.assertEqual(len(t.bodies), 3)
         self.assertEqual(self.rows("SELECT mode, item_id, verdict FROM results JOIN runs USING (run_id) WHERE run_id = ? ORDER BY seq", out["data"]["run_id"]),

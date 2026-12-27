@@ -89,19 +89,20 @@ class JevPropagationTests(JevTestCase):
     def body(self):
         return {"model": "m", "questions": {}, "state": {"anchor": {"statement": "s"}}}
 
-    def test_shared_error_identity_survives_single_and_whole_batch_calls(self):
+    def test_batch_error_identity_and_batch_level_errors_are_isolated(self):
         error = jj.ClientError("AUTH.CREDENTIALS", "Rust authentication message", action="Rust recovery", attempts=0,
                                data={"id": "decidr.no_provider_key", "category": "auth"})
-        failed = {"ok": False, "error": error}
-        with mock.patch.object(jj.decidr_client, "call_result", return_value=failed):
-            single = jj.call_jev(None, self.body())
-        self.assertIs(single.error, error)
-        with mock.patch.object(jj.decidr_client, "call_batch_results", return_value=failed):
-            batch = jj.send_jobs(None, [mock.Mock(error=None)])
-        self.assertIs(batch.error, error)
-        self.assertEqual(batch.error.to_json(), {"success": False, "data": error.data, "error": {
+        failed = {"ok": False, "error": error, "attempts": 0}
+        with mock.patch.object(jj.decidr_client, "call_batch_results", return_value={"ok": True, "value": [failed]}):
+            outcome = jj.send_cell_jobs(None, [self.body()])[0]
+        self.assertIs(outcome.error, error)
+        self.assertEqual(outcome.error.to_json(), {"success": False, "data": error.data, "error": {
             "code": "AUTH.CREDENTIALS", "message": "Rust authentication message", "recoverable": False,
             "suggested_action": "Rust recovery"}})
+        with mock.patch.object(jj.decidr_client, "call_batch_results", return_value={"ok": False, "error": error}):
+            outcomes = jj.send_cell_jobs(None, [self.body(), self.body()])
+        self.assertEqual([outcome.error.code for outcome in outcomes], ["AUTH.CREDENTIALS", "AUTH.CREDENTIALS"])
+        self.assertIsNot(outcomes[0].error, outcomes[1].error)
 
     def test_partial_run_wrapper_preserves_rust_text_and_action(self):
         for action in (None, "Rust recovery text"):
@@ -112,36 +113,49 @@ class JevPropagationTests(JevTestCase):
                 self.assertEqual(wrapped.action, action)
                 self.assertEqual(wrapped.data["run_id"], "partial")
 
-    def test_non_transient_err_is_returned_with_attempts(self):
+    def test_non_transient_batch_err_is_returned_with_attempts(self):
         refused = jj.ClientError("AUTH.CREDENTIALS", "Jev HTTP 401", status=401)
         refused.attempts = 1
-        with mock.patch.object(jj, "call_jev", return_value=Err(refused)) as called:
-            out = jj.judge_with_policy(None, self.body())
+        with mock.patch.object(jj.decidr_client, "call_batch_results", return_value={"ok": True, "value": [{"ok": False, "error": refused, "attempts": 1}]}) as called:
+            out = jj.send_cell_jobs(None, [self.body()])[0]
         self.assertIs(out.error, refused)
         self.assertEqual(out.error.attempts, 1)
         self.assertEqual(called.call_count, 1)
 
+    def test_cancel_before_auth_in_input_order_reports_auth(self):
+        canceled = jj.ClientError(jj.CANCELED, "canceled", attempts=0)
+        refused = jj.ClientError("AUTH.CREDENTIALS", "bad key", attempts=1)
+        records = [{"ok": False, "error": canceled, "attempts": 0},
+                   {"ok": False, "error": refused, "attempts": 1}]
+
+        def cell(identifier):
+            return (yield {"model": "m", "questions": {}, "state": {"id": identifier}}, None)
+
+        with mock.patch.object(jj.decidr_client, "call_batch_results", return_value={"ok": True, "value": records}):
+            outcomes = jj.send_rounds(None, [cell("first"), cell("second")])
+        self.assertEqual([outcome.error.code for outcome in outcomes], ["AUTH.CREDENTIALS", "AUTH.CREDENTIALS"])
+
     def test_wheel_attempt_count_is_returned_without_consumer_retry(self):
         down = jj.ClientError("DECIDR.NETWORK", "down", retryable=True)
         down.attempts = 5
-        with mock.patch.object(jj, "call_jev", return_value=Err(down)) as called:
-            out = jj.judge_with_policy(None, self.body())
+        with mock.patch.object(jj.decidr_client, "call_batch_results", return_value={"ok": True, "value": [{"ok": False, "error": down, "attempts": 5}]}) as called:
+            out = jj.send_cell_jobs(None, [self.body()])[0]
         self.assertIs(out.error, down)
         self.assertEqual((called.call_count, out.error.attempts), (1, 5))
 
     def test_success_uses_observed_send_count_and_preserves_unknown(self):
         for sends in (5, None):
-            with self.subTest(sends=sends), mock.patch.object(jj, "call_jev", return_value=Ok(
-                    {"answers": {}, "attempts": sends})) as called:
-                out = jj.judge_with_policy(None, self.body())
+            record = {"ok": True, "value": {}, "model_answered": "m", "usage": {}, "attempts": sends, "session_id": "s"}
+            with self.subTest(sends=sends), mock.patch.object(jj.decidr_client, "call_batch_results", return_value={"ok": True, "value": [record]}) as called:
+                out = jj.send_cell_jobs(None, [self.body()])[0]
             self.assertIsInstance(out, Ok)
             self.assertEqual(out.value[1]["attempts"], sends)
             called.assert_called_once()
 
     def test_wheel_typed_response_error_is_returned_without_consumer_retry(self):
         error = jj.ClientError("DECIDR.RESPONSE_INVALID", "invalid typed response")
-        with mock.patch.object(jj, "call_jev", return_value=Err(error)) as called:
-            out = jj.judge_with_policy(None, self.body())
+        with mock.patch.object(jj.decidr_client, "call_batch_results", return_value={"ok": True, "value": [{"ok": False, "error": error, "attempts": 1}]}) as called:
+            out = jj.send_cell_jobs(None, [self.body()])[0]
         self.assertIs(out.error, error)
         called.assert_called_once()
 
