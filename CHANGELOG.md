@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.17.1 — 2026-12-26
+
+- Update the installed guide to show how to install sc-decidr 0.6.3 or later, below 0.7, from PyPI.
+
 ## 0.17.0 — 2026-12-25
 
 - Results live in the sc-decidr session database, not in files. Every live `judge`, `batch`, `bead-batch`, `tournament`, `trace`, `rubric`, `add --rubric`, `dedupe --jev` and `check-fixtures` records its run and verdicts in three append-only tables (`plan_anchor_runs`, `plan_anchor_results`, `plan_anchor_result_sessions`), one database per computer for every repository and phase. The command of a run is the `mode` of the wheel's `runs` row. Jev's answers, the request and the answering model stay in the wheel's session rows and are read through `session_id`. No `anchor-runs/` file, `tournament-<run>.jsonl`, `trace-<UTC>.json` or `results.jsonl` is written, and old files are not read. Dry and fixture runs are not recorded.
