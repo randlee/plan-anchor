@@ -151,16 +151,16 @@ class ShippedTreeNamesNoRetiredVariable(JevTestCase):
         hits = [p.relative_to(ROOT).as_posix() for p in self.shipped_files() if b"PLAN_ANCHOR_" in p.read_bytes()]
         self.assertEqual(hits, [])
 
-    def test_only_typesafe_key_is_read_from_the_environment(self):
+    def test_provider_keys_are_read_by_the_shared_client(self):
         # USER is the operating system's login name (the --stated-by default), not plugin configuration.
-        allowed = {"TYPESAFE_API_KEY", "USER"}
+        allowed = {"USER"}
         read = re.compile(r"""(?:environ\.get|environ\[|getenv)\(?\s*["']([^"']+)["']""")
         found = {}
         for path in sorted([*PLUGIN.rglob("*.py"), *PLUGIN.rglob("*.py.j2")]):  # the scripts are *.py.j2 templates
             for name in read.findall(path.read_text(encoding="utf-8")):
                 found.setdefault(name, []).append(path.relative_to(PLUGIN).as_posix())
         self.assertEqual(sorted(set(found) - allowed), [], found)
-        self.assertIn("TYPESAFE_API_KEY", found)
+        self.assertEqual(set(found), {"USER"})
 
 
 if __name__ == "__main__":

@@ -35,7 +35,7 @@ flowchart LR
     Beads[("$ANCHOR_TRACKER<br/>anchor bead tree, question beads")]
     Plan[("the caller's plan<br/>Markdown, br/bd beads or its own context")]
     Docs[("docs/plans/phase-#lt;current#gt;/<br/>intent.md, anchors.json, anchors.md")]
-    Runs[("sc-decidr session database<br/>~/.sc-agent, one per computer<br/>plan_anchor_* tables")]
+    Runs[("sc-decidr session database<br/>~/.sc-agent, one per computer<br/>common result tables")]
 
     Skill -- "lock / promote / retire" --> Record
     Record --> Docs

@@ -196,6 +196,26 @@ def stub_client(transport):
         yield
 
 
+class StrictJsonTests(unittest.TestCase):
+    def test_nonfinite_deep_and_surrogate_json_are_refused(self):
+        inputs = ('{"x": NaN}', '[' * 502 + '0' + ']' * 502, r'{"x":"\ud800"}')
+        for text in inputs:
+            with self.subTest(text=text[:30]):
+                result = jj.parse_json(text, "input")
+                self.assertIsInstance(result, jj.Err)
+                self.assertEqual(result.error.code, "INPUT.MALFORMED")
+
+    def test_json_output_bounds_deep_values(self):
+        value = "end"
+        for _ in range(110):
+            value = [value]
+        stream = io.StringIO()
+        with contextlib.redirect_stdout(stream):
+            jj.emit({"value": value})
+        self.assertIn("<truncated: nested deeper", stream.getvalue())
+        self.assertIsInstance(json.loads(stream.getvalue()), dict)
+
+
 class CredentialLookupTests(JevTestCase):
     BODY = {"model": "jev", "state": {}, "questions": PLAN_QS["questions"]}
 
@@ -1389,7 +1409,7 @@ class JudgeFixtureTests(JevTestCase):
         self.assertEqual(run["model_answered"], "fixture")
         self.assertEqual(run["results"][0]["attempts"], 1)
         self.assertIsNone(run["run_id"])
-        self.assertEqual(self.rows("SELECT * FROM plan_anchor_runs"), [])  # fixture answers are never recorded
+        self.assertEqual(self.rows("SELECT * FROM result_runs"), [])  # fixture answers are never recorded
 
     def test_passing_run_exits_zero(self):
         fixture = write(self.d.name, "answers.json", {"*": plan_answers()})
@@ -1427,8 +1447,11 @@ class JudgeFixtureTests(JevTestCase):
                 mutate(bad)
                 fixture = write(self.d.name, f"answers-{label.replace(' ', '-')}.json", {"*": bad})
                 code, out = self.judge("--anchor", "ANC-001", "--answers-file", fixture)
-                self.assertEqual((code, out["error"]["code"]), (2, "DECIDR.RESPONSE_INVALID"))
-                self.assertEqual(out["data"]["results"][0]["error"]["code"], "DECIDR.RESPONSE_INVALID")
+                self.assertEqual((code, out["error"]["code"]), (2, "INPUT.MALFORMED" if label.startswith("non-finite") else "DECIDR.RESPONSE_INVALID"))
+                if label.startswith("non-finite"):
+                    self.assertIsNone(out["data"])
+                else:
+                    self.assertEqual(out["data"]["results"][0]["error"]["code"], "DECIDR.RESPONSE_INVALID")
 
     def test_explicit_anchor_must_be_locked_unless_included(self):
         fixture = write(self.d.name, "answers.json", {"*": plan_answers()})
@@ -1462,7 +1485,7 @@ class JudgeFixtureTests(JevTestCase):
         self.assertEqual(run["totals"]["requests"], 2)
         self.assertEqual(run["totals"]["bytes"], sum(len(json.dumps(b, allow_nan=False).encode("utf-8")) for b in run["requests"]))
         self.assertIsNone(run["run_id"])
-        self.assertEqual(self.rows("SELECT * FROM plan_anchor_runs"), [])
+        self.assertEqual(self.rows("SELECT * FROM result_runs"), [])
         self.assertIsNone(run["results"][0]["verdict"])
         self.assertEqual(run["results"][0]["attempts"], 0)
 
@@ -1712,9 +1735,9 @@ class TransportPolicyTests(JevTestCase):
         self.assertEqual(verdicts, {"ANC-001": "error", "ANC-002": "satisfied"})
         # 0.8.3: the command exits 2, and the tables still keep the answered anchor
         self.assertEqual((j.code, j.out["error"]["code"], j.out["data"]["failures"][0]["id"]), (2, "DECIDR.OVERLOADED", "ANC-001"))
-        self.assertEqual(self.rows("SELECT anchor_id, verdict FROM plan_anchor_results WHERE run_id = ? ORDER BY anchor_id", j.run["run_id"]),
+        self.assertEqual(self.rows("SELECT anchor_id, verdict FROM results WHERE run_id = ? ORDER BY anchor_id", j.run["run_id"]),
                          [["ANC-001", "error"], ["ANC-002", "satisfied"]])
-        self.assertEqual(self.rows("SELECT status FROM plan_anchor_runs"), [["failed"]])
+        self.assertEqual(self.rows("SELECT status FROM result_runs"), [["failed"]])
         self.assertEqual([r["verdict"] for r in j.run["results"]], ["satisfied", "error"])  # severity order: error sorts last
 
     def test_model_answered_is_recorded(self):
@@ -1898,7 +1921,7 @@ class CheckFixturesTests(JevTestCase):
         code, out = self.check("--all", "--answers-file", fixture)
         self.assertEqual((code, out["success"], out["data"]["pass"]), (0, True, False))
         self.assertEqual(out["data"]["mismatches"], ["ANC-001:fail:1", "ANC-001:fail:2"])
-        self.assertEqual(self.rows("SELECT * FROM plan_anchor_runs"), [])  # fixture answers are never recorded
+        self.assertEqual(self.rows("SELECT * FROM result_runs"), [])  # fixture answers are never recorded
 
     def test_no_fixtures_and_dry_run(self):
         code, out = self.check("--id", "ANC-002", "--dry-run")
@@ -1923,7 +1946,7 @@ class CheckFixturesTests(JevTestCase):
         self.assertEqual(code, 0)
         self.assertEqual([c["verdict"] for c in out["data"]["checks"]], ["satisfied", "not_addressed", "contradicted"])
         self.assertEqual(len(t.bodies), 3)
-        self.assertEqual(self.rows("SELECT mode, item_id, verdict FROM plan_anchor_results JOIN runs USING (run_id) WHERE run_id = ? ORDER BY seq", out["data"]["run_id"]),
+        self.assertEqual(self.rows("SELECT mode, item_id, verdict FROM results JOIN runs USING (run_id) WHERE run_id = ? ORDER BY seq", out["data"]["run_id"]),
                          [["check-fixtures", "fixture:ANC-001:pass:1", "satisfied"], ["check-fixtures", "fixture:ANC-001:fail:1", "not_addressed"],
                           ["check-fixtures", "fixture:ANC-001:fail:2", "contradicted"]])
 
@@ -2186,6 +2209,16 @@ class CoverageTests(JevTestCase):
             self.assertEqual(out["data"]["items"], ["ex-2"])
             code, out = run_cli(["coverage", "--project", "nowhere"])
             self.assertEqual((code, out["error"]["code"]), (2, "RUNS.NONE"))
+
+    def test_coverage_uses_finish_order_not_start_or_identifier_order(self):
+        core_run("a-started-first")
+        core_run("z-started-second")
+        with mock.patch(__name__ + ".core_run"):
+            make_run("z-started-second", "plan", "ex-1", {"ANC-001": "satisfied"})
+            make_run("a-started-first", "plan", "ex-1", {"ANC-001": "not_addressed"})
+        code, out = run_cli(["coverage", "--project", "phase-a", "--gate", "plan"])
+        self.assertEqual(code, 0, out)
+        self.assertEqual(out["data"]["matrix"]["ANC-001"]["ex-1"], "not_addressed")
 
     def test_rerun_of_some_anchors_keeps_the_others(self):
         """A later run that judged only ANC-001 replaces ANC-001's cell and keeps ANC-002's from the earlier run."""

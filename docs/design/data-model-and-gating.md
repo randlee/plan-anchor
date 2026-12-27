@@ -12,7 +12,7 @@ flowchart LR
         Md["anchors.md<br/>rendered view, never hand-edited"]
     end
     subgraph Store["sc-decidr session database (one per computer)"]
-        Runs["plan_anchor_runs, plan_anchor_results,<br/>plan_anchor_result_sessions<br/>append-only, one run row per live command"]
+        Runs["result_runs, results,<br/>result_sessions<br/>append-only, one run row per live command"]
         Sessions["responses<br/>request, answers, model per session_id"]
     end
     subgraph Beads["$ANCHOR_TRACKER (br or bd, from anchor_tracker.py)"]

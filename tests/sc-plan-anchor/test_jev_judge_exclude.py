@@ -59,7 +59,7 @@ class JudgeExclusionTests(JevTestCase):
             self.assertEqual(sent_anchor_ids(t), ["ANC-001"])
             self.assertEqual({r["anchor_id"]: r["verdict"] for r in j.run["results"]}, {"ANC-001": "satisfied", "ANC-011": "excluded"})
             # the recorded run carries the same reason
-            [[detail]] = self.rows("SELECT detail_json FROM plan_anchor_results WHERE anchor_id = 'ANC-011'")
+            [[detail]] = self.rows("SELECT detail_json FROM results WHERE anchor_id = 'ANC-011'")
             self.assertEqual(json.loads(detail)["exclusion"]["reason"], REASON)
 
     def test_non_excluded_cells_are_unaffected(self):

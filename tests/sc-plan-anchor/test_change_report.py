@@ -18,6 +18,7 @@ from child_support import run_test_child
 import sys
 import tempfile
 import unittest
+from unittest import mock
 import xml.dom.minidom
 
 from jev_test_support import JevTestCase, core_run  # noqa: E402
@@ -253,6 +254,20 @@ class Project:
 
 @unittest.skipUnless(HAS_GIT and HAS_SC_COMPOSE and HAS_YAML, "needs git, the sc-compose CLI and PyYAML")
 class EndToEndTests(JevTestCase):
+    def test_change_report_uses_finish_order_not_start_order(self):
+        first_finish = f"run-{record_run.count + 1}"
+        last_finish = f"run-{record_run.count + 2}"
+        core_run(last_finish)
+        core_run(first_finish)
+        with mock.patch(__name__ + ".core_run"):
+            record_run("ex-1", False, {"not_addressed": 1})
+            record_run("ex-1", True, {"satisfied": 1})
+        found = cr.load_runs("github.com/acme/widget", "phase-a", "plan", ["ex-1"], guessed=False)
+        self.assertIsInstance(found, cr.Ok)
+        runs = found.value["ex-1"]
+        self.assertEqual([run["run_id"] for run in runs], [first_finish, last_finish])
+        self.assertTrue(cr.score(runs[-1])["pass"])
+
     def test_a_phase_with_runs_in_two_repositories_needs_repo(self):
         project = Project(self)
         record_run("ex-9", True, {"satisfied": 1}, repo="github.com/acme/other")
