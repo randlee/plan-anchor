@@ -54,7 +54,8 @@ def live(tmp_path, monkeypatch, record_property):
 def ask(body):
     """One request on its own Run."""
     opened = jj.decidr_client.open_run('judge', model='jev', timeout_secs=120)
-    assert opened['ok'], opened
+    if not opened['ok']:
+        return jj.Err(opened['error'])
     outcome = jj.call_jev(opened['value'], body)
     jj.decidr_client.close_run(opened['value'])
     return outcome
