@@ -4,6 +4,7 @@ The Jev transport is the recording stub from test_jev_judge, so what is sent is 
 The file name sorts after test_anchor_tracker, which reloads result.py under the same module name;
 importing jev_judge earlier would leave it holding a stale Ok/Err.
 """
+from jev_test_support import JevTestCase  # noqa: E402
 import hashlib
 import json
 from pathlib import Path
@@ -36,7 +37,7 @@ def judged_with(d, transport, *paths, anchors=None):
     return Judged(d, transport, anchors=anchors, extra_args=args)
 
 
-class ExtraQuestionTests(unittest.TestCase):
+class ExtraQuestionTests(JevTestCase):
     def test_extra_questions_are_sent_and_recorded(self):
         with tempfile.TemporaryDirectory() as d:
             path = jsonl(d, "extra.jsonl", question("owns"), "", question("specific", "Could a developer deliver it from the item alone?"))
@@ -50,8 +51,8 @@ class ExtraQuestionTests(unittest.TestCase):
             self.assertEqual(j.result["answers"]["specific"]["choice"], "no")
             digest = hashlib.sha256(Path(path).read_bytes()).hexdigest()
             self.assertEqual(j.run["extra_questions"], [{"path": path, "sha256": digest, "ids": ["owns", "specific"]}])
-            saved = json.loads(Path(j.run["run_path"]).read_text())
-            self.assertEqual(saved["extra_questions"][0]["ids"], ["owns", "specific"])
+            [[summary]] = self.rows("SELECT summary_json FROM plan_anchor_runs")
+            self.assertEqual(json.loads(summary)["extra_questions"][0]["ids"], ["owns", "specific"])
 
     def test_without_the_flag_the_run_is_unchanged(self):
         with tempfile.TemporaryDirectory() as d:
@@ -66,6 +67,7 @@ class ExtraQuestionTests(unittest.TestCase):
         for expected, base in cases:
             for choice in ("yes", "no", "unclear"):
                 with self.subTest(expected=expected, extra=choice), tempfile.TemporaryDirectory() as d:
+                    self.new_home()
                     path = jsonl(d, "extra.jsonl", question("owns"))
                     j = judged_with(d, Transport(with_extra(base, owns=(choice, 0.99))), path)
                     self.assertEqual(j.result["verdict"], expected, j.out)
@@ -87,7 +89,7 @@ class ExtraQuestionTests(unittest.TestCase):
             anchors_path = write(d, "anchors.json", record(anchor()))
             item = write(d, "item.txt", "Sprint 2 copies the legacy crates.")
             code, out = run_cli(["judge", "--anchors", anchors_path, "--gate", "plan", "--all", "--item-id", "ex-42", "--item-file", item,
-                                 "--extra-questions", path, "--no-triage-questions", "--dry-run", "--out", str(Path(d) / "r.json")])
+                                 "--extra-questions", path, "--no-triage-questions", "--dry-run"])
             self.assertEqual(code, 0, out)
             self.assertIn("owns", out["data"]["requests"][0]["questions"])
 
@@ -98,7 +100,7 @@ class ExtraQuestionTests(unittest.TestCase):
             anchors_path = write(d, "anchors.json", record(anchor()))
             item = write(d, "item.txt", "Sprint 2 copies the legacy crates.")
             common = ["judge", "--anchors", anchors_path, "--gate", "plan", "--all", "--item-id", "ex-42", "--item-file", item,
-                      "--extra-questions", path, "--no-triage-questions", "--out", str(Path(d) / "r.json")]
+                      "--extra-questions", path, "--no-triage-questions"]
             code, out = run_cli(common + ["--answers-file", write(d, "a1.json", {"*": plan_answers()})])
             self.assertEqual(code, 0, out)
             self.assertEqual(out["data"]["results"][0]["verdict"], "satisfied")
@@ -115,7 +117,7 @@ class ExtraQuestionTests(unittest.TestCase):
             self.assertEqual(out["data"]["results"][0]["verdict"], "satisfied")
 
 
-class ExtraQuestionRefusalTests(unittest.TestCase):
+class ExtraQuestionRefusalTests(JevTestCase):
     def refused(self, d, *paths, anchors=None):
         t = Transport()
         j = judged_with(d, t, *paths, anchors=anchors)

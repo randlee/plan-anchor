@@ -1,4 +1,5 @@
 """Optional rubric inputs exercise the real parser and transport boundary offline."""
+from jev_test_support import JevTestCase  # noqa: E402
 import copy
 import hashlib
 import json
@@ -11,10 +12,10 @@ import unittest
 from unittest import mock
 
 from test_jev_judge import (jj, STATEMENT, QUOTE, Transport, anchor, record, write,
-                            run_cli, env, live, rubric_answers, ok)
+                            run_cli, env, live, stub_client, rubric_answers, ok)
 
 
-class RubricInputTests(unittest.TestCase):
+class RubricInputTests(JevTestCase):
     def inputs(self, root):
         (Path(root) / '.git').mkdir()
         intent = {'id': 'approved-context', 'version': 2,
@@ -57,7 +58,7 @@ class RubricInputTests(unittest.TestCase):
                     '--approved-intent-file', 'intent.json', '--questions', 'rubric.json']
             response = {'answers': rubric_answers()}
             transport = Transport(response, response)
-            with live(), mock.patch.object(jj, 'call_jev', transport):
+            with live(), stub_client(transport):
                 code, out = run_cli(args)
             self.assertEqual((code, out['data']['pass']), (0, True), out)
             self.assertEqual(len(transport.bodies), 2)
@@ -78,7 +79,7 @@ class RubricInputTests(unittest.TestCase):
             write(root, 'intent.json', intent)
             response = {'answers': rubric_answers()}
             transport = Transport(response, response)
-            with live(), mock.patch.object(jj, 'call_jev', transport):
+            with live(), stub_client(transport):
                 dry_code, dry = run_cli(self.args(root) + ['--dry-run'])
                 transport_calls_after_dry_run = len(transport.bodies)
                 code, out = run_cli(self.args(root))
@@ -124,7 +125,7 @@ class RubricInputTests(unittest.TestCase):
             self.assertTrue(json.loads(proc.stdout)['success'])
 
     def assert_refused_before_credentials(self, args, pattern):
-        with env(), mock.patch('sc_agent.send') as transport:
+        with env(), mock.patch('jev_test_support.reply') as transport:
             code, out = run_cli(args)
         self.assertEqual(code, 2, out)
         self.assertRegex(out['error']['code'], pattern)

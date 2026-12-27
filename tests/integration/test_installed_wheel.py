@@ -1,6 +1,5 @@
 """Live variants of the existing judge, batch-order and auth-error cases; no answer stubs."""
 import contextlib
-from functools import partial
 import importlib.metadata
 import io
 import json
@@ -43,13 +42,8 @@ def live(tmp_path, monkeypatch, record_property):
     run_test_child(['git', 'init', '-q', str(tmp_path)], check=True, timeout=30)
     run_test_child([sys.executable, str(SCRIPTS / 'plan_anchor_settings.py'), 'set', 'allow_remote_judge', 'true'],
                    check=True, capture_output=True, text=True, timeout=30)
-    config = tmp_path / 'wheel-config'
-    config.mkdir()
-    (config / 'default.json').write_text(json.dumps({'max_sends': 1, 'log_root': str(tmp_path / 'logs')}))
-    # The manual live harness redirects log_root through config_dir for isolation;
-    # production calls use the wheel's default log root. Both partials use the real wheel.
-    monkeypatch.setattr(jj.decidr_client, 'call_result', partial(jj.decidr_client.call_result, config_dir=str(config)))
-    monkeypatch.setattr(jj.decidr_client, 'call_batch_results', partial(jj.decidr_client.call_batch_results, config_dir=str(config)))
+    write(tmp_path / 'sc-agent', 'sc-agent.json', {'max_sends': 1})
+    monkeypatch.setenv('SC_AGENT_HOME', str(tmp_path / 'sc-agent'))
     record_property('provider', 'typesafe')
     record_property('model', 'jev')
     record_property('mode', 'live')
@@ -57,12 +51,22 @@ def live(tmp_path, monkeypatch, record_property):
     return tmp_path
 
 
-def test_judge_writes_real_run_artifact(live, record_property):
+def ask(body):
+    """One request on its own Run."""
+    opened = jj.decidr_client.open_run('judge', model='jev', timeout_secs=120)
+    if not opened['ok']:
+        return jj.Err(opened['error'])
+    outcome = jj.call_jev(opened['value'], body)
+    jj.decidr_client.close_run(opened['value'])
+    return outcome
+
+
+def test_judge_records_a_real_run(live, record_property):
     # Same inputs and artifact assertions as JudgeFixtureTests, without --answers-file.
     anchors = write(str(live), 'anchors.json', record(anchor()))
     item = write(str(live), 'item.txt', 'Sprint 2 copies the legacy runtime crates into crates/runtime.')
     code, output = run_cli(['judge', '--anchors', anchors, '--gate', 'plan', '--item-id', 'live-item',
-                            '--item-file', item, '--anchor', 'ANC-001', '--run-dir', str(live / 'runs'),
+                            '--item-file', item, '--anchor', 'ANC-001',
                             '--timeout', '120', '--repository-root', str(live)])
     assert code == 0 and output['success'], output
     run = output['data']
@@ -70,16 +74,21 @@ def test_judge_writes_real_run_artifact(live, record_property):
     assert run['model_answered'].startswith('jev')
     assert [row['anchor_id'] for row in run['results']] == ['ANC-001']
     assert run['results'][0]['verdict'] != 'error'
-    saved = json.loads(Path(run['run_path']).read_text())
-    assert saved['results'] == run['results']
-    record_property('result', 'real judge artifact; verdict=' + run['results'][0]['verdict'])
+    stored = jj.anchor_store.finished_run(jj.anchor_store.open_tables().value, run['run_id'], 'judge').value
+    assert [(r['anchor_id'], r['verdict'], [s['session_id'] for s in r['sessions']])
+            for r in stored['results']] == [
+                (r['anchor_id'], r['verdict'], [s[0] for s in r['sessions']]) for r in run['results']]
+    assert all(r['sessions'] for r in stored['results'])
+    code, report = run_cli(['report', '--run', run['run_id']])
+    assert code == 0 and report['data']['run_id'] == run['run_id'], report
+    assert report['data']['pass'] == run['summary']['pass'], report
+    record_property('result', 'real recorded judge run; verdict=' + run['results'][0]['verdict'])
 
 
-def test_batch_preserves_correlation_and_durable_log(live, record_property):
+def test_batch_preserves_correlation_and_records_its_rows(live, record_property):
     # Reuse BatchTests' request/candidate inputs, with real answers instead of FIXTURE.
     requests = write(str(live), 'requests.jsonl', jsonl(BATCH_LINES))
-    code, output = run_cli(['batch', '--input', requests, '--run-dir', str(live / 'batch-runs'),
-                            '--run-name', 'live', '--request-prefix', 'integration', '--repeat', '1',
+    code, output = run_cli(['batch', '--input', requests, '--request-prefix', 'integration', '--repeat', '1',
                             '--model', 'jev', '--max-workers', '2', '--timeout', '120',
                             '--repository-root', str(live)])
     assert code == 0, output
@@ -88,9 +97,9 @@ def test_batch_preserves_correlation_and_durable_log(live, record_property):
                                                  'integration/s1/ANC-001/alt/r1',
                                                  'integration/s3/ANC-001/cur/r1'])
     assert all(row['ok'] and row['verdict'] != 'error' for row in rows)
-    saved = [json.loads(line) for line in (live / 'batch-runs/tournament-live.jsonl').read_text().splitlines()]
-    assert saved == rows
-    record_property('result', 'three real results; complete correlation; echoed completion order equals durable JSONL')
+    stored = jj.anchor_store.finished_run(jj.anchor_store.open_tables().value, rows[0]['run_id'], 'batch').value
+    assert [r['sessions'][0]['session_id'] for r in stored['results']] == [row['session_id'] for row in rows]
+    record_property('result', 'three real results; complete correlation; every line has its recorded row')
 
 
 def test_invalid_key_maps_auth_and_withholds_body(live, monkeypatch, record_property):
@@ -99,7 +108,7 @@ def test_invalid_key_maps_auth_and_withholds_body(live, monkeypatch, record_prop
     body = {'model': 'jev', 'state': jj.build_state(anchor(),
             {'id': 's1', 'title': 'Sprint', 'text': 'Copy the legacy runtime crates.'}),
             'questions': PLAN_QS['questions']}
-    outcome = jj.call_jev(body, 120)
+    outcome = ask(body)
     assert isinstance(outcome, jj.Err)
     assert outcome.error.code == 'AUTH.CREDENTIALS'
     assert outcome.error.status is None or outcome.error.status >= 400
@@ -114,7 +123,7 @@ def test_default_keychain_succeeds_or_times_out(live, monkeypatch, record_proper
     body = {'model': 'jev', 'state': jj.build_state(anchor(),
             {'id': 's1', 'title': 'Sprint', 'text': 'Copy the legacy runtime crates.'}),
             'questions': PLAN_QS['questions']}
-    outcome = jj.call_jev(body, 120)
+    outcome = ask(body)
     if isinstance(outcome, jj.Ok):
         error_id = None
     else:

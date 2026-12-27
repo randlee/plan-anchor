@@ -21,9 +21,9 @@ class DecidrWheelInstallerTests(unittest.TestCase):
         self.env.start()
         self.addCleanup(self.env.stop)
         self.temp = tempfile.TemporaryDirectory()
-        pin_file = Path(self.temp.name) / "decidr_client.py.j2"
-        pin_file.write_text("sc_decidr_pin: 7.1.2\n", encoding="utf-8")
-        self.pin = mock.patch.object(installer, "CLIENT_TEMPLATE", pin_file)
+        pin_file = Path(self.temp.name) / "install.py"
+        pin_file.write_text('SC_DECIDR_SPEC = "sc-decidr>=7.1.2,<8"\n', encoding="utf-8")
+        self.pin = mock.patch.object(installer, "INSTALLER", pin_file)
         self.pin.start()
         self.addCleanup(self.pin.stop)
         self.addCleanup(self.temp.cleanup)

@@ -1,4 +1,4 @@
-"""The real-wheel integration inputs must not install the offline wheel double."""
+"""The real-wheel integration inputs must not replace the installed wheel."""
 import ast
 import os
 from pathlib import Path
@@ -26,8 +26,7 @@ class LiveFixtureIsolationTests(unittest.TestCase):
         tests = Path(__file__).resolve().parent
         environment = dict(os.environ, PYTHONPATH=str(tests))
         program = (
-            "import sys, types; "
-            "wheel = types.ModuleType('sc_agent'); sys.modules['sc_agent'] = wheel; "
+            "import sys, sc_agent as wheel; "
             "import jev_inputs; "
             "assert sys.modules['sc_agent'] is wheel, 'fixture imports replaced the installed sc_agent wheel'"
         )

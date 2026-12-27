@@ -481,7 +481,10 @@ class UpgradeFromMarketplaceReleaseTests(Scratch):
         bin_dir.mkdir()
         (bin_dir / "br").write_text("#!/bin/sh\necho br 0.7.4\n", encoding="utf-8")
         (bin_dir / "br").chmod(0o755)
-        proc = run_test_child([sys.executable, "-I", str(old / "plugins/sc-plan-anchor/install.py"), "--dest", str(repo),
+        # The v0.7.3 installer cannot start with sc-compose 1.10; reproduce its
+        # real pre-upgrade environment with 1.8, then upgrade under this Python.
+        legacy_python = os.environ.get("PLAN_ANCHOR_LEGACY_PYTHON", sys.executable)
+        proc = run_test_child([legacy_python, "-I", str(old / "plugins/sc-plan-anchor/install.py"), "--dest", str(repo),
                                "--no-remote-judge", "--target", "claude,codex"], cwd=str(self.tmp),
                               env=child_env(self.home, bin_dir), capture_output=True, text=True, encoding="utf-8")
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)

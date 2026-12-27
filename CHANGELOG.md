@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.17.0 — 2026-12-25
+
+- Results live in the sc-decidr session database, not in files. Every live `judge`, `batch`, `bead-batch`, `tournament`, `trace`, `rubric`, `add --rubric`, `dedupe --jev` and `check-fixtures` records its run and verdicts in three append-only tables (`plan_anchor_runs`, `plan_anchor_results`, `plan_anchor_result_sessions`), one database per computer for every repository and phase. The command of a run is the `mode` of the wheel's `runs` row. Jev's answers, the request and the answering model stay in the wheel's session rows and are read through `session_id`. No `anchor-runs/` file, `tournament-<run>.jsonl`, `trace-<UTC>.json` or `results.jsonl` is written, and old files are not read. Dry and fixture runs are not recorded.
+- `report --run`, `diff --prev/--next`, `tournament --results` and `change_report.py --trace` take a run_id. `coverage` takes `--project` (required, one or more phases) and `--repo` (default: every repository with a run in those phases); items are named `<repo>/<phase>/<item>` when more than one is read. With `--anchors`, a file that has exclusions is refused when it has no `plan` and several phases are read, or when `--repo` does not limit the runs to one repository. `change_report.py` refuses an `anchors.json` without `plan` when the folder name is not a phase with runs. `change_report.py` needs `--repo` only when several repositories have runs in a phase of that name.
+- Removed: `judge --out`, `--run-dir` and `--run-name` (all commands), `coverage --runs`, `agent-preflight --run-dir`, `trace --out-dir`, the errors `TRACE.INVALID` and `TOURNAMENT.OUT_EXISTS`, and the gate agents' `run` input and `reused_run` output.
+- Every run row carries the repository and project the wheel stores. The repository is the one `--repository-root` names. The project is the `plan` of `anchors.json`, else the sc-decidr configuration; a live command with neither exits 2 with the wheel's `config.missing_project` before anything is sent.
+- Every `--dry-run` shows the requests on stdout: `batch` and `bead-batch` in the `request` field of each line, `tournament` in `data.requests`, which was a count.
+- `batch` and `bead-batch` print their result lines after every call has finished. While calls finish they show `n of N done` on stderr when it is a terminal; a piped stderr carries only the error envelope, as before. An interrupted command records a canceled run without verdicts and exits 130.
+- `trace --source` reads each repository through Raptor into a temporary folder and records the repository, not the index file. The trace document is saved beside its report as `<name>/sources/trace.json`; `anchor-cleanup-proposer` reads it there.
+- Requires sc-decidr 0.6.3 or newer, below 0.7: 0.6.2 can wait indefinitely for an unanswered keychain prompt. The installer refuses a missing or unsupported wheel and renders `decidr_client.py` from the wheel's own template; the committed client and result schema are gone. Every `jev_judge.py` command needs the wheel and returns `DEPENDENCY.SC_DECIDR` without it; `--help` works without it.
+- Triage answers in an `--answers-file` are checked with their questions; a malformed one is refused with `DECIDR.RESPONSE_INVALID`.
+- `scripts/build-examples.py` replays the recorded answers from a server on 127.0.0.1 through a scratch session database; `pages.yml` installs the wheel for it.
+
+## 0.16.6 — 2026-12-26
+
+- Pin sc-decidr 0.6.0 and regenerate the shared client.
+
+## 0.16.5 — 2026-12-25
+
+- Pin sc-decidr 0.5.3 and regenerate the shared client.
+
+## 0.16.4 — 2026-12-25
+
+- Persist explicit anchor kind updates for legacy and missing kinds.
+
+## 0.16.3 — 2026-12-25
+
+- Require sc-compose 1.10.1 or newer and use its factory and error-value API during installation.
+
+## 0.16.2 — 2026-11-28
+
+- Record cleanup ends conflicts and duplicates in deletions. "never by automatic cut" is removed from `references/record-cleanup.md` and `references/record-trace.md`. Every red cell and duplicate ends in a proposal that deletes text; a proposer disputing Jev's class still emits the default deletion (duplicate: delete one copy by home order, `keeps` = the other; conflict: cut the conflicting clause) with the new proposal field `disputed` (`{reason, quotes}`, both statements quoted exactly, only deleting changes), shown as "Disputed by proposer" on its panel so the owner can refuse it. `not_proposed` entries take a required `cause`, `failed` (proposer failed or timed out) or `not_served` (outside the served statements), and no longer cover a red cell or duplicate.
+- `change_report.py --proposals`: a conflict cell or duplicate is covered only by a proposal naming it that deletes text from its record (a statement delete, a record delete or a cut); the tab header shows "Conflicts N → deletions n" and "Duplicate pairs N → deletions n" with disputed counts (`data.deletions`). A `dropped` entry may list `cells`, `duplicates` and `into`; when the absorbing proposal (`into`, else the number in `reason`) does not name them, the non-draft render exits `PROPOSALS.DROPPED_UNABSORBED` naming the dropped proposal and the missing keys (`data.dropped_unabsorbed`; listed on a `--draft` page).
+- A record no anchor covers is not a finding by itself: it needs no anchor and no code citation, and is proposed for deletion only when duplicated, conflicting with an anchor, or wrong (Levels row, `record-trace.md` Interpretation, the proposer). `change_report.py` no longer lists such records as uncovered and no longer refuses an aggressive `keep_with_reason` for one without `code` or an owner quote.
+- Installation and troubleshooting: the keyring account comes from `USER` (or `USERNAME` on Windows). Environments without either variable (launchd agents, cron jobs, `env -i`, some containers) skip the platform credential store without an error; set `USER` there or use `.env` or `TYPESAFE_API_KEY` (from #178, folded in so 0.16.2 is one release).
+
 ## 0.16.1 — 2026-11-27
 
 - Record cleanup is agent-driven, with evidence. `jev_judge.py trace` records, for every statement of a record in a red or yellow cell or a duplicate, where its text first appeared (`records[].provenance`: commit, date and summary from `git log -S`, run with argument lists and no shell, in the `--source` repository or the checkout holding `--repository-root`; null with a reason when there is no repository or no match; `--no-provenance` skips it; `--history <checkout>` names the repository for `--index` records). The `anchor-cleanup-proposer` stays read-only (Read, Grep and Glob on every harness; it runs nothing and nothing installs a hook). It takes `repositories` (code checkouts, for code citations) and, for every red cell, yellow cell and duplicate of its slice, returns one annotation in `data.annotations`, beside `data.proposals` and `data.not_proposed`: the offending clauses, what is wrong, the remedy its proposal makes, `jev_disputed`, `provenance` copied from the trace, `stale` (which side is stale and why, its own judgement) or `no_provenance` (the trace's reason). `source.commit` may cite the provenance commit. The proposer is 7.6 KB.

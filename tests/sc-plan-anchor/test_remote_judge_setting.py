@@ -29,6 +29,7 @@ from test_jev_judge import (  # noqa: F401 - shared helpers
 )
 import plan_anchor_settings as settings_mod  # noqa: E402 - test_jev_judge put scripts/ on sys.path
 import anchor_tracker as tracker_mod  # noqa: E402
+from jev_test_support import JevTestCase  # noqa: E402
 from layout_support import SCRIPTS, TEST_TRACKER, TRACKERS, rendered_agent, rendered_skill  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -91,7 +92,7 @@ def yaml_test(fn):
     return unittest.skipUnless(HAS_YAML, NO_YAML)(fn)
 
 
-class SettingsGitTimeoutTests(unittest.TestCase):
+class SettingsGitTimeoutTests(JevTestCase):
     def test_rev_parse_timeout_returns_typed_failure_without_fallback(self):
         repo = Repo(self)
         timeout = subprocess.TimeoutExpired(["git", "rev-parse"], 30)
@@ -117,7 +118,7 @@ class SettingsGitTimeoutTests(unittest.TestCase):
         self.assertEqual(run.call_args.kwargs["stdin"], subprocess.DEVNULL)
 
 
-class LiveCallConsentTests(unittest.TestCase):
+class LiveCallConsentTests(JevTestCase):
     @yaml_test
     def test_true_lets_the_call_through(self):
         repo = Repo(self).answer("true")
@@ -319,7 +320,7 @@ class LiveCallConsentTests(unittest.TestCase):
 
 
 @unittest.skipUnless(HAS_YAML, NO_YAML)
-class SetCommandTests(unittest.TestCase):
+class SetCommandTests(JevTestCase):
     def main(self, *argv):
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
@@ -407,7 +408,7 @@ class SetCommandTests(unittest.TestCase):
         self.assertIn("allow_remote_judge", settings_mod.ALLOWED_KEYS)
 
 
-class PromptAndDocsTests(unittest.TestCase):
+class PromptAndDocsTests(JevTestCase):
     """The old opt-in is gone from every shipped file; agents get the one rule."""
 
     def shipped_text_files(self):

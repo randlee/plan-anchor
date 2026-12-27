@@ -1,10 +1,11 @@
 """The site's record-cleanup example builds offline from its checked-in inputs with the current scripts.
 
 scripts/build-examples.py renders the scripts as an install does, runs `jev_judge.py trace` on the real
-answers in inputs/answers.json (a fixture: no network) and renders the report with change_report.py. A
-missing Jev answer fails the build (FIXTURE.MISSING), so a passing build also proves answer coverage.
+answers in inputs/answers.json (replayed on loopback) and renders the report with change_report.py. A
+missing Jev answer fails the build, so a passing build also proves answer coverage.
 """
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -18,30 +19,27 @@ ROOT = Path(__file__).resolve().parents[2]
 EXAMPLE = ROOT / "site" / "examples" / "record-cleanup"
 
 
-def build(out: Path, *extra: str) -> Path:
+def build(out: Path, *extra: str, test_name: str) -> Path:
     if shutil.which("sc-compose") is None:
         raise AssertionError("the sc-compose CLI is required to build the site examples (scripts/install_sc_compose_ci.py)")
     if "--records-checkout" not in extra:
         extra = ("--no-provenance", *extra)  # offline: no clone of the records' repository
     proc = run_test_child([sys.executable, str(ROOT / "scripts" / "build-examples.py"), "--out", str(out), *extra],
-                          capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
+                          capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,
+                          env=dict(os.environ, PLAN_ANCHOR_TEST_REPLAY_ID=test_name))
     if proc.returncode != 0:
         raise AssertionError(f"build-examples failed (exit {proc.returncode}):\n{proc.stdout}\n{proc.stderr}")
     return out / "record-cleanup"
 
 
 class RecordCleanupExampleTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.tmp = tempfile.TemporaryDirectory(prefix="site-examples-")
-        cls.out = Path(cls.tmp.name)
-        cls.built = build(cls.out)
-        cls.page = (cls.built / "report.html").read_text(encoding="utf-8")
-        cls.trace = json.loads((cls.built / "trace.json").read_text(encoding="utf-8"))
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.tmp.cleanup()
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix="site-examples-")
+        self.addCleanup(temporary.cleanup)
+        self.out = Path(temporary.name)
+        self.built = build(self.out, test_name=self.id())
+        self.page = (self.built / "report.html").read_text(encoding="utf-8")
+        self.trace = json.loads((self.built / "trace.json").read_text(encoding="utf-8"))
 
     def test_report_has_its_three_tabs(self):
         for tab in ("tab-grid", "tab-dup", "tab-prop"):
@@ -103,7 +101,7 @@ class RecordCleanupAnnotationsTests(unittest.TestCase):
                 [o for o in trace["overlap"] if o["class"] == "duplicate"])
 
     def test_without_annotations_every_red_and_yellow_cell_and_duplicate_is_listed(self):
-        built = build(self.tmp / "without", "--inputs", str(self.inputs))
+        built = build(self.tmp / "without", "--inputs", str(self.inputs), test_name=self.id())
         cells, dups = self.red_yellow_and_duplicates(built)
         self.assertGreaterEqual(len(cells), 1)
         self.assertFalse(any("annotation" in c for c in cells + dups))
@@ -111,12 +109,12 @@ class RecordCleanupAnnotationsTests(unittest.TestCase):
         self.assertIn(f"<h3>Cells and duplicates without an annotation with git history ({len(cells) + len(dups)})</h3>", page)
 
     def test_with_annotations_they_are_merged_and_nothing_is_listed(self):
-        cells, dups = self.red_yellow_and_duplicates(build(self.tmp / "first", "--inputs", str(self.inputs)))
+        cells, dups = self.red_yellow_and_duplicates(build(self.tmp / "first", "--inputs", str(self.inputs), test_name=self.id()))
         common = {"clauses": [], "remedy": "test remedy", "jev_disputed": False, "no_provenance": "test: no history"}
         notes = [dict(common, record=c["record"], anchor=c["anchor"], what=f"test annotation {c['record']}/{c['anchor']}") for c in cells]
         notes += [dict(common, duplicate=f"{o['item']}/{o['partner']}/{o['statement_index']}", what="test duplicate") for o in dups]
         (self.inputs / "annotations.json").write_text(json.dumps(notes), encoding="utf-8")
-        built = build(self.tmp / "with", "--inputs", str(self.inputs))
+        built = build(self.tmp / "with", "--inputs", str(self.inputs), test_name=self.id())
         self.assertTrue((built / "report" / "sources" / "annotations.json").is_file(), "change_report.py merged and saved them")
         page = (built / "report.html").read_text(encoding="utf-8")
         self.assertNotIn("without an annotation with git history", page)
@@ -138,7 +136,7 @@ class RecordCleanupProvenanceTests(unittest.TestCase):
         self.inputs = self.tmp / "inputs"
         shutil.copytree(EXAMPLE / "inputs", self.inputs)
         (self.inputs / "annotations.json").unlink(missing_ok=True)
-        trace = json.loads((build(self.tmp / "offline", "--inputs", str(self.inputs)) / "trace.json").read_text(encoding="utf-8"))
+        trace = json.loads((build(self.tmp / "offline", "--inputs", str(self.inputs), test_name=self.id()) / "trace.json").read_text(encoding="utf-8"))
         self.statements = [x["text"] for r in trace["records"] for x in (r["obligations"]["statements"] or [])]
 
     def repo(self, statements):
@@ -155,7 +153,7 @@ class RecordCleanupProvenanceTests(unittest.TestCase):
 
     def test_real_provenance_from_the_records_checkout(self):
         repo = self.repo(self.statements)
-        built = build(self.tmp / "prov", "--inputs", str(self.inputs), "--records-checkout", str(repo), "--draft")
+        built = build(self.tmp / "prov", "--inputs", str(self.inputs), "--records-checkout", str(repo), "--draft", test_name=self.id())
         rows = [x for r in json.loads((built / "trace.json").read_text(encoding="utf-8"))["records"] for x in r.get("provenance") or []]
         self.assertGreaterEqual(len(rows), 1)
         self.assertTrue(all(x["provenance"]["summary"] == "Add the records" for x in rows), rows[:2])

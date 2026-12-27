@@ -87,6 +87,16 @@ def utf8_stdio() -> None:
                 pass
 
 
+CANCELED_EXIT = 130
+
+
+def canceled_envelope() -> dict:
+    """What every plan-anchor CLI prints when it is interrupted, with or without the sc-decidr wheel."""
+    error = dict(ToolError("CANCELED", "interrupted before the command finished",
+                           "Rerun the command; nothing partial was reported as complete.").to_json(), recoverable=True)
+    return {"success": False, "data": None, "error": error, "canceled": True, "aborted_by": "user"}
+
+
 def run_main(main: Any) -> int:
     """A CLI entry point: UTF-8 streams, then ``main()``; an interrupt anywhere becomes the CANCELED envelope and 130.
 
@@ -100,8 +110,6 @@ def run_main(main: Any) -> int:
         utf8_stdio()
         return main()
     except KeyboardInterrupt:
-        from decidr_client import CANCELED_EXIT, canceled_envelope
-
         try:
             print(json.dumps(canceled_envelope(), indent=2, sort_keys=True, ensure_ascii=False))
             sys.stdout.flush()

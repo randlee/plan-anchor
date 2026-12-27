@@ -62,12 +62,12 @@ def _missing_deps():
         except ImportError:
             missing.append(module)
     if "sc_compose" not in missing and isinstance(inst.check_sc_compose(), inst.Err):
-        missing.append("sc_compose (version outside >=1.8.0,<2)")
+        missing.append("sc_compose (version outside >=1.10.1)")
     return missing
 
 
 MISSING = _missing_deps()
-SKIP_REASON = (f"needs {', '.join(MISSING)}: pip install pyyaml 'sc-compose>=1.8.0,<2' "
+SKIP_REASON = (f"needs {', '.join(MISSING)}: pip install pyyaml 'sc-compose>=1.10.1' "
                "(sc-compose must be installed); CI's installer job runs these")
 
 
@@ -93,6 +93,14 @@ class InstallerPythonFloorTests(unittest.TestCase):
         self.assertIsNotNone(match, "installer must have a PEP 723 script block")
         metadata = tomllib.loads("\n".join(line.removeprefix("# ") for line in match.group(1).splitlines()))
         self.assertEqual(metadata["requires-python"], ">=3.11")
+        self.assertIn("sc-compose>=1.10.1", metadata["dependencies"])
+
+    def test_sc_compose_requires_1_10_1_without_an_upper_bound(self):
+        from importlib import metadata
+        for version, expected in (("1.10.0", inst.Err), ("1.10.1", inst.Ok), ("2.0.0", inst.Ok)):
+            with self.subTest(version=version), mock.patch.object(metadata, "version", return_value=version):
+                with mock.patch.object(inst.importlib, "import_module", return_value=object()):
+                    self.assertIsInstance(inst.check_sc_compose(), expected)
 
 
 class SubprocessRunnerTests(unittest.TestCase):
@@ -217,6 +225,21 @@ class RenderingTests(unittest.TestCase):
         self.assertIsInstance(out, inst.Ok, getattr(out, "error", None))
         return out.value
 
+    def test_render_translates_sc_error_value(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bad = Path(tmp) / "bad.md.j2"
+            bad.write_text("---\nname: bad\nversion: 1.0.0\nformat: markdown\nrequired_variables:\n  - tracker\n---\n"
+                           "{{ tracker }} {{ missing }}\n", encoding="utf-8")
+            request = self.sc.ComposeRequest.create(
+                str(bad.parent), self.sc.ComposeMode.file(str(bad)),
+                vars_input={"tracker": "br", "version": VERSION},
+                policy=self.sc.ComposePolicy.create(strict_undeclared_variables=True))
+            self.assertIsInstance(self.sc.compose_file(request), self.sc.ScError)
+            out = inst.render_template(self.sc, bad, "br", VERSION)
+            self.assertIsInstance(out, inst.Err)
+            self.assertEqual(out.error.code, "RENDER.FAILED")
+            self.assertIn("missing", out.error.message)
+
     def test_plugin_ships_only_the_installer_skill_and_no_rendered_tree(self):
         self.assertEqual(sorted(p.name for p in (PLUGIN / "skills").iterdir()), ["plan-anchor-installer"])
         for gone in (".claude", ".codex", ".cursor", "skills/plan-anchoring", "install/manifest.json"):
@@ -236,6 +259,7 @@ class RenderingTests(unittest.TestCase):
         expected |= {f"references/{p.name[:-len('.j2')]}" for p in (source / "references").iterdir()}
         expected |= {f"scripts/{p.name[:-len('.j2')]}" for p in (source / "scripts").iterdir()}
         self.assertEqual(len([r for r in expected if r.startswith("scripts/")]), 9)
+        expected.add(inst.CLIENT)  # rendered from the sc-decidr wheel's template
         self.assertEqual(set(self.package.rendered), expected)
         self.assertEqual(len([r for r in expected if r.startswith("references/")]), 26)
         self.assertEqual(sorted(self.package.agents), ["anchor-cleanup-proposer.md", "anchor-plan-review.md", "anchor-sprint-review.md", "anchor-tuning.md"])
@@ -788,6 +812,39 @@ class InstallTests(unittest.TestCase):
         self.assertIn("uv run", error.action)
         self.assertEqual(repo.snapshot(), {".beads/metadata.json": b'{"backend": "sqlite"}'})
 
+    def test_missing_or_unsupported_sc_decidr_is_typed_error_and_writes_nothing(self):
+        self.assertIn(f'#   "{inst.SC_DECIDR_SPEC}",', (PLUGIN / "install.py").read_text(encoding="utf-8"))
+        real = inst.metadata.version
+
+        def missing(name):
+            if name == "sc-decidr":
+                raise inst.metadata.PackageNotFoundError(name)
+            return real(name)
+
+        cases = [(missing, "not installed")]
+        cases += [(lambda name, found=found: found if name == "sc-decidr" else real(name), found) for found in ("0.4.1", "0.6.0", "0.6.1", "0.7.0")]
+        for version, message in cases:
+            with self.subTest(message=message), mock.patch.object(inst.metadata, "version", side_effect=version):
+                repo = TempRepo(self, beads="sqlite")
+                error = self.refused(run_install(repo), "DEPENDENCY.SC_DECIDR")
+                self.assertIn(message, error.message)
+                self.assertIn(inst.SC_DECIDR_SPEC, error.action)
+                self.assertEqual(repo.snapshot(), {".beads/metadata.json": b'{"backend": "sqlite"}'})
+
+    def test_the_client_is_the_wheels_template_rendered_for_plan_anchor(self):
+        """The bytes the sc-compose CLI renders from the installed wheel, with plan-anchor's name and version."""
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root)
+        variables = {"client_name": "plan-anchor", "sitr": False, "tool_version": VERSION, "sc_decidr_version": inst.metadata.version("sc-decidr")}
+        (root / "vars.json").write_text(json.dumps(variables), encoding="utf-8")
+        template = inst.client_template()
+        _run_subprocess(["sc-compose", "render", "--root", str(template.parent), "--file", str(template), "--strict",
+                         "--var-file", str(root / "vars.json"), "--output", str(root / "client.py")], check=True, capture_output=True)
+        repo = TempRepo(self, beads="sqlite")
+        self.assertIsInstance(run_install(repo), inst.Ok)
+        installed = (repo.root / ".claude/skills/plan-anchoring" / inst.CLIENT).read_text(encoding="utf-8")
+        self.assertEqual(installed.rstrip("\n"), (root / "client.py").read_text(encoding="utf-8").rstrip("\n"))
+
     def test_cli_envelope_and_exit_codes(self):
         repo = TempRepo(self, beads="sqlite")
         out = io.StringIO()
@@ -1035,6 +1092,11 @@ class RealInstallTests(unittest.TestCase):
                         source = skill_src / "assets" / "triage" / f"{rel.rsplit('/', 1)[1]}.j2"
                     elif kind == "agents":
                         source = TEMPLATES / "agents" / f"{rest}.j2"
+                    elif rest.split("/", 1)[1] == inst.CLIENT:
+                        source = inst.client_template()
+                        self.assertTrue(source.is_file(), source)
+                        checked += 1
+                        continue
                     else:
                         source = skill_src / f"{rest.split('/', 1)[1]}.j2"
                     if rest in VERBATIM_MD_PY:
@@ -1042,7 +1104,7 @@ class RealInstallTests(unittest.TestCase):
                     self.assertTrue(source.is_file(), source)
                     self.assertTrue(inst.is_install_template(source), source)
                     checked += 1
-            self.assertEqual(checked, 3 * (4 + 5 + 26 + 9) + 1)  # + the seeded triage README
+            self.assertEqual(checked, 3 * (4 + 5 + 26 + 9 + 1) + 1)  # + the seeded triage README
 
     def test_switching_trackers_equals_a_fresh_install(self):
         for first, second in (("br", "bd"), ("bd", "br")):

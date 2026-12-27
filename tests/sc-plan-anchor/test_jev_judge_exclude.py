@@ -4,6 +4,7 @@ The Jev transport is the same recording stub test_jev_judge uses, so "no Jev cal
 not inferred from the verdict. The file name sorts after test_anchor_tracker, which reloads result.py under
 the same module name; importing jev_judge earlier would leave it holding a stale Ok/Err.
 """
+from jev_test_support import JevTestCase  # noqa: E402
 import copy
 import json
 from pathlib import Path
@@ -15,6 +16,7 @@ from test_jev_judge import (  # noqa: F401 - shared helpers
     Judged, Transport, anchor, env, http, jj, live, plan_answers, record, run_cli, stub_client, write,
 )
 
+PLAN = record()["plan"]
 REASON = "Data-only sprint; the skill CLI options belong to bi-3."
 CLI_STATEMENT = "Every skill CLI option is documented in the skill's SKILL.md options table."
 CLI_QUOTE = "document the skill CLI options"
@@ -34,7 +36,7 @@ def sent_anchor_ids(transport):
     return [b["state"]["anchor"]["id"] for b in transport.bodies if "relevant" in b["questions"]]
 
 
-class JudgeExclusionTests(unittest.TestCase):
+class JudgeExclusionTests(JevTestCase):
     def test_excluded_cell_makes_no_transport_call_and_passes(self):
         with tempfile.TemporaryDirectory() as d:
             # The excluded anchor would fail if asked: every call answers not_addressed.
@@ -49,9 +51,6 @@ class JudgeExclusionTests(unittest.TestCase):
             s = j.run["summary"]
             self.assertEqual((s["counts"], s["failing"], s["excluded"], s["pass"]),
                              ({"excluded": 1}, [], [{"anchor_id": "ANC-011", "reason": REASON}], True))
-            # the run file on disk carries the same reason
-            saved = json.loads(Path(j.run["run_path"]).read_text())
-            self.assertEqual(saved["results"][0]["exclusion"]["reason"], REASON)
 
     def test_only_the_excluded_cell_is_skipped(self):
         with tempfile.TemporaryDirectory() as d:
@@ -59,15 +58,20 @@ class JudgeExclusionTests(unittest.TestCase):
             j = Judged(d, t, anchors=[anchor("ANC-001"), cli_anchor(exclude=excluded())])
             self.assertEqual(sent_anchor_ids(t), ["ANC-001"])
             self.assertEqual({r["anchor_id"]: r["verdict"] for r in j.run["results"]}, {"ANC-001": "satisfied", "ANC-011": "excluded"})
+            # the recorded run carries the same reason
+            [[detail]] = self.rows("SELECT detail_json FROM plan_anchor_results WHERE anchor_id = 'ANC-011'")
+            self.assertEqual(json.loads(detail)["exclusion"]["reason"], REASON)
 
     def test_non_excluded_cells_are_unaffected(self):
         """The same record with and without ANC-011's exclusion: ANC-001's request and result are identical."""
         rows, bodies = {}, {}
         for label, extra in (("plain", {}), ("excluded", {"exclude": excluded()})):
+            self.new_home()
             with tempfile.TemporaryDirectory() as d:
                 t = Transport(FAILING, {"model": "jev-1.13.0", "answers": plan_answers()})
                 j = Judged(d, t, anchors=[anchor("ANC-001"), cli_anchor(**extra)])
                 rows[label] = next(r for r in j.run["results"] if r["anchor_id"] == "ANC-001")
+                self.assertEqual([role for _, role in rows[label].pop("sessions")], ["first"])  # generated ids
                 bodies[label] = [b for b in t.bodies if b["state"]["anchor"]["id"] == "ANC-001"]
         self.assertEqual(rows["plain"], rows["excluded"])
         self.assertEqual(bodies["plain"], bodies["excluded"])
@@ -77,6 +81,7 @@ class JudgeExclusionTests(unittest.TestCase):
         """An exclusion for another item, or one differing only in case or whitespace, never applies."""
         for item in ("ex-41", "BD-42", " ex-42", "ex-42 "):
             with self.subTest(item=item), tempfile.TemporaryDirectory() as d:
+                self.new_home()
                 t = Transport(FAILING)
                 j = Judged(d, t, anchors=[cli_anchor(exclude=excluded(item=item))])
                 self.assertEqual(sent_anchor_ids(t), ["ANC-011"])
@@ -118,71 +123,73 @@ class JudgeExclusionTests(unittest.TestCase):
             with live(), \
                     stub_client(t):
                 code, out = run_cli(["judge", "--anchors", anchors_path, "--gate", "plan", "--anchor", "ANC-011", "--item-id", "ex-42",
-                                     "--item-file", item, "--run-dir", str(Path(d) / "runs")])
+                                     "--item-file", item])
             self.assertEqual((code, out["data"]["results"][0]["verdict"], t.bodies), (0, "excluded", []))
 
 
-class OutputTests(unittest.TestCase):
+class OutputTests(JevTestCase):
     def two_runs(self, d):
-        """ex-42 judged before and after ANC-011 is excluded from it."""
-        runs = Path(d) / "runs"
-        before = Judged(d, Transport({"model": "m", "answers": plan_answers(rel_p=0.55)}), anchors=[cli_anchor()],
-                        extra_args=["--no-confirm", "--out", str(runs / "before.json")])
-        after = Judged(d, Transport(), anchors=[cli_anchor(exclude=excluded())], extra_args=["--out", str(runs / "after.json")])
-        self.assertEqual(before.result["verdict"], "underspecified")
-        self.assertEqual(after.result["verdict"], "excluded")
-        return runs, before, after
+        """ex-42 judged before and after ANC-011 is excluded from it; ANC-001 is judged in both, so both are recorded."""
+        passing = {"model": "m", "answers": plan_answers()}
+        before = Judged(d, Transport({"model": "m", "answers": plan_answers(rel_p=0.55)}, passing), anchors=[cli_anchor(), anchor()],
+                        extra_args=["--no-confirm", "--no-triage-questions"])
+        after = Judged(d, Transport(), anchors=[cli_anchor(exclude=excluded()), anchor()], extra_args=["--no-triage-questions"])
+        self.assertEqual([r["verdict"] for r in before.run["results"]], ["underspecified", "satisfied"])
+        self.assertEqual([r["verdict"] for r in after.run["results"]], ["satisfied", "excluded"])
+        return before, after
 
     def test_report_always_shows_the_exclusion_reason(self):
         with tempfile.TemporaryDirectory() as d:
-            runs, _, after = self.two_runs(d)
-            code, md = run_cli(["report", "--run", after.run["run_path"], "--format", "md"])
+            _, after = self.two_runs(d)
+            code, md = run_cli(["report", "--run", after.run["run_id"], "--format", "md"])
             self.assertEqual(code, 0)
             self.assertIn("> **ex-42 · ANC-011 · excluded** Anchor: " + CLI_STATEMENT, md)
             self.assertIn("Not judged: " + REASON, md)
-            self.assertIn("Counts: excluded 1.", md)
+            self.assertIn("Counts: satisfied 1, excluded 1.", md)
             self.assertIn("All judged anchors are satisfied or not applicable.", md)
-            code, out = run_cli(["report", "--run", after.run["run_path"]])
+            code, out = run_cli(["report", "--run", after.run["run_id"]])
             self.assertEqual((out["data"]["pass"], out["data"]["failing"]), (True, []))
             self.assertIn(REASON, out["data"]["markdown"])
 
     def test_coverage_lists_excluded_cells_with_reasons(self):
         with tempfile.TemporaryDirectory() as d:
-            runs = Path(d) / "runs"
-            Judged(d, Transport(), anchors=[cli_anchor(exclude=excluded())], extra_args=["--out", str(runs / "a.json")])
+            anchors = [cli_anchor(exclude=excluded()), anchor()]
+            first = Judged(d, Transport(), anchors=anchors, item_text="Sprint bi-2 copies the crates.")
+            self.assertEqual(first.code, 0, first.out)
             item = write(d, "item43.txt", "Sprint bi-3 adds the --format option.")
-            path = write(d, "anchors.json", record(cli_anchor(exclude=excluded())))
+            path = write(d, "anchors.json", record(*anchors))
             t = Transport()
             with live(), \
                     stub_client(t):
                 code, _ = run_cli(["judge", "--anchors", path, "--gate", "plan", "--all", "--item-id", "ex-43",
-                                   "--item-file", item, "--out", str(runs / "b.json")])
-            self.assertEqual((code, sent_anchor_ids(t)), (0, ["ANC-011"]))
-            code, out = run_cli(["coverage", "--runs", str(runs), "--gate", "plan"])
+                                   "--item-file", item])
+            self.assertEqual((code, sent_anchor_ids(t)), (0, ["ANC-011", "ANC-001"]))
+            code, out = run_cli(["coverage", "--project", PLAN, "--gate", "plan"])
             data = out["data"]
-            self.assertEqual(data["matrix"], {"ANC-011": {"ex-42": "excluded", "ex-43": "satisfied"}})
+            self.assertEqual(data["matrix"], {"ANC-011": {"ex-42": "excluded", "ex-43": "satisfied"},
+                                              "ANC-001": {"ex-42": "satisfied", "ex-43": "satisfied"}})
             self.assertEqual(data["excluded"], {"ANC-011": {"ex-42": REASON}})
             self.assertEqual(data["uncovered_anchors"], [])
-            code, md = run_cli(["coverage", "--runs", str(runs), "--gate", "plan", "--format", "md"])
+            code, md = run_cli(["coverage", "--project", PLAN, "--gate", "plan", "--format", "md"])
             self.assertIn("| ANC-011 | excluded | satisfied | yes |", md)
             self.assertIn(f"- ANC-011 x ex-42: {REASON}", md)
 
     def test_excluded_everywhere_is_still_uncovered(self):
         with tempfile.TemporaryDirectory() as d:
-            runs = Path(d) / "runs"
-            Judged(d, Transport(), anchors=[cli_anchor(exclude=excluded())], extra_args=["--out", str(runs / "a.json")])
-            code, out = run_cli(["coverage", "--runs", str(runs), "--gate", "plan"])
+            j = Judged(d, Transport(), anchors=[cli_anchor(exclude=excluded()), anchor()])
+            self.assertEqual(j.code, 0, j.out)
+            code, out = run_cli(["coverage", "--project", PLAN, "--gate", "plan"])
             self.assertEqual(out["data"]["uncovered_anchors"], ["ANC-011"])
 
     def test_diff_carries_the_exclusion(self):
         with tempfile.TemporaryDirectory() as d:
-            runs, before, after = self.two_runs(d)
-            code, out = run_cli(["diff", "--prev", before.run["run_path"], "--next", after.run["run_path"]])
+            before, after = self.two_runs(d)
+            code, out = run_cli(["diff", "--prev", before.run["run_id"], "--next", after.run["run_id"]])
             data = out["data"]
             self.assertEqual(data["changed"], [{"anchor_id": "ANC-011", "from": "underspecified", "to": "excluded", "improved": True}])
             self.assertEqual((data["fail_to_pass"], data["pass_to_fail"], data["pass_before"], data["pass_after"]), (["ANC-011"], [], False, True))
             self.assertEqual(data["excluded"], [{"anchor_id": "ANC-011", "reason": REASON}])
-            code, out = run_cli(["diff", "--prev", after.run["run_path"], "--next", before.run["run_path"]])
+            code, out = run_cli(["diff", "--prev", after.run["run_id"], "--next", before.run["run_id"]])
             self.assertEqual((out["data"]["pass_to_fail"], out["data"]["excluded"]), (["ANC-011"], []))
 
     def test_render_lists_exclusions_under_the_anchor(self):
@@ -197,7 +204,7 @@ class OutputTests(unittest.TestCase):
             self.assertNotIn("Excluded from", md[md.index("## ANC-001"):md.index("## ANC-011")])
 
 
-class SchemaTests(unittest.TestCase):
+class SchemaTests(JevTestCase):
     def problems(self, exclude):
         return jj.validate_record(record(cli_anchor(exclude=exclude)))
 
@@ -237,7 +244,7 @@ class SchemaTests(unittest.TestCase):
             self.assertTrue(any("reason is empty" in p for p in out["data"]["problems"]))
 
 
-class ExcludeCommandTests(unittest.TestCase):
+class ExcludeCommandTests(JevTestCase):
     def test_exclude_on_a_locked_anchor_keeps_version_and_records_history(self):
         with tempfile.TemporaryDirectory() as d:
             path = write(d, "anchors.json", record(cli_anchor(status="locked", version=3)))
@@ -278,8 +285,9 @@ def lines(d, name, *entries):
     return write(d, name, "\n".join(e if isinstance(e, str) else json.dumps(e) for e in entries) + "\n")
 
 
-class ExcludeFromFileTests(unittest.TestCase):
+class ExcludeFromFileTests(JevTestCase):
     def setUp(self):
+        super().setUp()
         self._d = tempfile.TemporaryDirectory()
         self.d = self._d.name
         self.addCleanup(self._d.cleanup)
@@ -354,7 +362,7 @@ class ExcludeFromFileTests(unittest.TestCase):
         self.assertEqual(Path(self.path).read_text(), before)
 
 
-class LintTests(unittest.TestCase):
+class LintTests(JevTestCase):
     def lint(self, d, *extra, exclude=None):
         path = write(d, "anchors.json", record(cli_anchor(exclude=exclude if exclude is not None else excluded("atm-bi-9"))))
         return run_cli(["lint", "--anchors", path, *extra])
@@ -397,7 +405,7 @@ class LintTests(unittest.TestCase):
             self.assertEqual((code, out["success"]), (2, False))
 
 
-class ExampleTests(unittest.TestCase):
+class ExampleTests(JevTestCase):
     def test_shipped_example_exclusion_is_valid_and_applies(self):
         example = json.loads((jj.HERE.parent / "assets" / "examples" / "anchors.example.json").read_text())
         self.assertEqual(jj.validate_record(copy.deepcopy(example)), [])

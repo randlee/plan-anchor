@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--live', action='store_true', help='Authorize real TypeSafe requests')
     parser.add_argument('--venv', required=True, type=Path)
     parser.add_argument('--env-file', required=True, type=Path, help='Consumed and deleted, including on failure')
     parser.add_argument('--key-variable', required=True, help='TypeSafe credential variable name from the sc-agent export')
@@ -25,6 +26,8 @@ def main():
     parser.add_argument('--results', required=True, type=Path)
     args = parser.parse_args()
     try:
+        if not args.live:
+            parser.error('--live is required to send requests to TypeSafe')
         if not args.pin_tag.startswith('prerelease/v') and not args.wheel_version:
             parser.error('--wheel-version is required for a source-build label')
         source = args.sc_agent_source.resolve()
@@ -50,8 +53,8 @@ def main():
         results.mkdir(parents=True, exist_ok=True)
         junit = results / f'{args.platform}.xml'
         test_file = ROOT / 'tests/integration/test_installed_wheel.py'
-        cases = [f'{test_file}::{name}' for name in ('test_judge_writes_real_run_artifact',
-                 'test_batch_preserves_correlation_and_durable_log', 'test_invalid_key_maps_auth_and_withholds_body',
+        cases = [f'{test_file}::{name}' for name in ('test_judge_records_a_real_run',
+                 'test_batch_preserves_correlation_and_records_its_rows', 'test_invalid_key_maps_auth_and_withholds_body',
                  'test_default_keychain_succeeds_or_times_out')]
         with tempfile.TemporaryDirectory(prefix='plan-anchor-integration-') as scratch:
             completed = subprocess.run([str(python), '-m', 'pytest', *cases, '-v',

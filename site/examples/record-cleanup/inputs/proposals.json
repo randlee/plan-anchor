@@ -1,29 +1,7 @@
 {
   "schema": "plan-anchoring/record-cleanup-proposals/1",
   "level": "aggressive",
-  "not_proposed": [
-    {
-      "slice": "wave-1-yellow-a",
-      "reason": "Jev's class is disputed. REQ-SAG-0003 is an sc-agent record, and ANC-015 says rules for every decidr-based tool (logging among them) must be specified in sc-agent's records, so its `<CLIENT>_LOG_ROOT` statement is where the rule belongs. Nothing in the record exceeds ANC-015. A keep_with_reason is refused at aggressive for a record an anchor covers, so the cell is left for the owner to see as disputed.",
-      "items": [
-        "REQ-SAG-0003/ANC-015"
-      ]
-    },
-    {
-      "slice": "wave-1-yellow-a",
-      "reason": "Jev's class is disputed (the cell is marginal: P(relates) 0.60, P(exceeds) 0.62). The statements describe the default path and root override and place no constraint on logger injection beyond ANC-016's scope. The retention excess is already handled under ANC-005. A keep_with_reason is refused at aggressive for a record an anchor covers.",
-      "items": [
-        "REQ-SAG-0003/ANC-016"
-      ]
-    },
-    {
-      "slice": "wave-1-yellow-a",
-      "reason": "Jev's class is disputed. The model-entry statements are the config override ANC-001 allows. The statements that go beyond model resolution (local endpoint address, paid API base address) are not on ANC-001's topic and are cut under ANC-009. A keep_with_reason is refused at aggressive for a record an anchor covers.",
-      "items": [
-        "REQ-SAG-0019/ANC-001"
-      ]
-    }
-  ],
+  "not_proposed": [],
   "dropped": [
     {
       "title": "Keep the paid-API key rule in REQ-SAG-0019; delete the copy in REQ-SAG-0801",
@@ -394,6 +372,93 @@
         "REQ-SAG-0103/ANC-009"
       ],
       "proposed_anchor": "When several providers serve a model, sc-agent must use the provider configuration names, else prefer a keyless provider, else the first provider whose key is found; a short name must not encode its provider and a request must not require the caller to name one. Needed because one model can be served by several providers and per-call provider choice is poor UX (REQ-SAG-0103 rationale)."
+    },
+    {
+      "wave": 1,
+      "kind": "cut_excess",
+      "title": "Delete the client log-root override from REQ-SAG-0003 (disputed)",
+      "records": [
+        "REQ-SAG-0003"
+      ],
+      "changes": [
+        {
+          "record": "REQ-SAG-0003",
+          "before": "When `<CLIENT>_LOG_ROOT` is set and not empty, the generated client MUST use that folder in place of `~/.sc-agent/` for its logs."
+        }
+      ],
+      "justification": "Default deletion at aggressive; the proposer disputes Jev's class (see Disputed by proposer), so the owner may refuse it.",
+      "source": {
+        "ref": "ANC-015"
+      },
+      "improvement": "REQ-SAG-0003 no longer exceeds ANC-015, if approved.",
+      "cells": [
+        "REQ-SAG-0003/ANC-015"
+      ],
+      "disputed": {
+        "reason": "REQ-SAG-0003 is an sc-agent record, and ANC-015 says rules for every decidr-based tool must be specified in sc-agent's records, so this statement is where the rule belongs.",
+        "quotes": [
+          "When `<CLIENT>_LOG_ROOT` is set and not empty, the generated client MUST use that folder in place of `~/.sc-agent/` for its logs.",
+          "A rule that applies to every decidr-based tool (logging, model resolution and the like) must be specified only in sc-agent's records; a derivative tool's records (judge-jev, plan-anchor and others) must not restate it and give only the tool name and the tool's own behaviour, so each rule has one source."
+        ]
+      }
+    },
+    {
+      "wave": 1,
+      "kind": "cut_excess",
+      "title": "Delete the default general-log path from REQ-SAG-0003 (disputed)",
+      "records": [
+        "REQ-SAG-0003"
+      ],
+      "changes": [
+        {
+          "record": "REQ-SAG-0003",
+          "before": "With no Logger injected, each CLI MUST write its general log to `~/.sc-agent/logs/<cli>.log.jsonl`."
+        }
+      ],
+      "justification": "Default deletion at aggressive; the proposer disputes Jev's class (see Disputed by proposer), so the owner may refuse it.",
+      "source": {
+        "ref": "ANC-016"
+      },
+      "improvement": "REQ-SAG-0003 no longer exceeds ANC-016, if approved.",
+      "cells": [
+        "REQ-SAG-0003/ANC-016"
+      ],
+      "disputed": {
+        "reason": "The cell is marginal (P(relates) 0.60, P(exceeds) 0.62); the statement describes the default path and places no constraint on logger injection beyond ANC-016's scope.",
+        "quotes": [
+          "With no Logger injected, each CLI MUST write its general log to `~/.sc-agent/logs/<cli>.log.jsonl`.",
+          "sc-agent's records must define the logger-injection path, and a derivative tool's production code must not use it, only its tests, so production logs always follow sc-agent's default rules."
+        ]
+      }
+    },
+    {
+      "wave": 1,
+      "kind": "cut_excess",
+      "title": "Delete the model-entry override from REQ-SAG-0019 (disputed)",
+      "records": [
+        "REQ-SAG-0019"
+      ],
+      "changes": [
+        {
+          "record": "REQ-SAG-0019",
+          "before": "A model entry MUST override the model its name selects."
+        }
+      ],
+      "justification": "Default deletion at aggressive; the proposer disputes Jev's class (see Disputed by proposer), so the owner may refuse it.",
+      "source": {
+        "ref": "ANC-001"
+      },
+      "improvement": "REQ-SAG-0019 no longer exceeds ANC-001, if approved.",
+      "cells": [
+        "REQ-SAG-0019/ANC-001"
+      ],
+      "disputed": {
+        "reason": "The model-entry statement is the config override ANC-001 allows.",
+        "quotes": [
+          "A model entry MUST override the model its name selects.",
+          "The decidr model name `jev` must select the newest Jev model in sc-agent's model table unless a config file sets another default, so callers get the latest Jev without a code change."
+        ]
+      }
     }
   ]
 }
