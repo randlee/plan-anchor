@@ -51,6 +51,25 @@ class OfflineNetworkTests(unittest.TestCase):
                 with self.subTest(endpoint=endpoint), self.assertRaises(self.blocked):
                     decidr.Run(tool="test", agent_role="test", base_url=endpoint)
 
+    def test_run_refuses_non_temporary_home_and_config_before_native_constructor(self):
+        from offline_network import allow_test_loopback, guarded_run
+        from unittest.mock import Mock
+
+        native_run = Mock()
+        run = guarded_run(native_run)
+        temporary = tempfile.gettempdir()
+        with tempfile.TemporaryDirectory() as home, allow_test_loopback(self.id(), 12345):
+            for value in ("", ".", temporary):
+                with self.subTest(home=value), patch.dict(os.environ, SC_AGENT_HOME=value):
+                    with self.assertRaisesRegex(self.blocked, "SC_AGENT_HOME"):
+                        run()
+            with patch.dict(os.environ, SC_AGENT_HOME=home):
+                with self.assertRaisesRegex(self.blocked, "config_dir"):
+                    run(config_dir=temporary)
+                native_run.assert_not_called()
+                run(config_dir=Path(home) / "config")
+                native_run.assert_called_once()
+
     def test_grandchild_rejects_remote_and_other_loopback_ports(self):
         env = dict(os.environ, PLAN_ANCHOR_TEST_LOOPBACK_ID=self.id(),
                    PLAN_ANCHOR_TEST_LOOPBACK_PORT="12345")

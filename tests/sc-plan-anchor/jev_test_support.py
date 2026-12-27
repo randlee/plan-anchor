@@ -123,7 +123,7 @@ class LoopbackRun:
 
 
 def test_environment(home):
-    system = {key: os.environ[key] for key in ("SYSTEMROOT", "TEMP", "TMP") if key in os.environ}
+    system = {key: os.environ[key] for key in ("SYSTEMROOT", "TEMP", "TMP", "TMPDIR") if key in os.environ}
     return {**system, "PATH": os.environ["PATH"], "HOME": str(home), "USERPROFILE": str(home),
             "SC_AGENT_HOME": str(Path(home) / "sc-agent"), "FAKE_KEY": "loopback",
             "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}

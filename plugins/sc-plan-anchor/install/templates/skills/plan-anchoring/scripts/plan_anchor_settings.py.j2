@@ -88,7 +88,7 @@ from result import Err, Ok, Result, ToolError, err, run_main  # noqa: E402
 SCHEMA_VERSION = 1
 GIT_TIMEOUT_SECONDS = 30
 SETTINGS_RELPATH = ".sc/plan-anchor/settings.yaml"
-TRACKERS = ("{{ tracker }}",)
+TRACKERS = tuple("{{ tracker }}".split(","))
 ALLOWED_KEYS = ("schema_version", "anchor_tracker", "allow_remote_judge", "plan_dir", "reports_dir", "issue_url_template")
 SETTABLE_KEYS = ("allow_remote_judge", "plan_dir", "reports_dir", "issue_url_template")
 REPORTS_DIR_DEFAULT = "site/reports/plan-anchor"
