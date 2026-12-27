@@ -36,7 +36,7 @@ language models cannot count, gate reliably, or keep a request byte-identical.
 ### Decision
 
 Three tiers. `scripts/jev_judge.py` owns IDs, request composition,
-gating, run files, coverage, diffs and reports. Live calls use the
+gating, recorded runs, coverage, diffs and reports. Live calls use the
 imported `sc-decidr` wheel through the generated `decidr_client.py`.
 The main session owns capture, approval and triage. Jev answers independent typed questions about one
 anchor and one item. Agents run the script once and return its result. See
@@ -311,21 +311,24 @@ Date: 2026-11-24.
 ### Context
 
 Every Jev query from every tool goes through sc-agent `send` or
-`send_batch` and gets one session-log row keyed by its ULID `session_id`
+`send_batch` and gets one session row keyed by its ULID `session_id`
 (owner ruling, 2026-11-24). The problem: run files, result lines and the
-tournament log copied the answers, `model_answered` and attempt counts that
-the row already holds, so each was recorded twice.
+tournament log copied the answers and `model_answered` that the row already
+holds, so each was recorded twice. All results of plan-anchor go to SQLite, not
+to JSON or JSONL files (owner ruling, 2026-11-28).
 
 ### Decision
 
-Plan-anchor's records hold only what it derives (verdicts, leaning,
-rankings) and its own ids (`anchor_id`, `candidate_id`, repeat), and reference
+Plan-anchor's records are rows of its own append-only tables in the sc-decidr
+session database, one database per computer. Besides the anchor text they judged (statement, quote and
+provenance, REQ-PA-0013), they hold only what it derives (verdicts, leaning, rankings) and its own ids (`anchor_id`, `candidate_id`, repeat), and reference
 the `session_id` of each query they used. They never copy the composed request body, Jev's
-answers, `model_answered` or attempt counts.
+answers or `model_answered`. A result row holds the number of attempts of its verdict.
+The session row does not hold this count: it holds only the attempts of its own answered request, a query that failed has no session row, and one verdict can use several queries.
 
 ### Rationale
 
-Every Jev query from every tool already goes through sc-agent send or send_batch and gets one session-log row keyed by its session_id, per the owner ruling of 2026-11-24. Run files, result lines and the tournament log were copying answers, model_answered and attempt counts that the row already holds, so plan-anchor keeps only what it derives and references the row instead.
+Every Jev query from every tool already goes through sc-agent send or send_batch and gets one session-log row keyed by its session_id, per the owner ruling of 2026-11-24. Run files, result lines and the tournament log were copying answers and model_answered that the row already holds, so plan-anchor keeps only what it derives and references the row instead. Tables in the session database make that reference a join.
 
 ### Alternatives Considered
 
@@ -337,6 +340,6 @@ Every Jev query from every tool already goes through sc-agent send or send_batch
 
 ### Consequences
 
-Each answer, `model_answered` and attempt count is recorded once, in the
-session-log row. Reading an answer, or rescoring a tournament with `--results`,
-needs the sc-agent session log. REQ-PA-0013, REQ-PA-0038, REQ-PA-0076, REQ-PA-0083.
+Each answer and `model_answered` is recorded once, in the
+session row. Reading an answer, or rescoring a tournament with `--results <run_id>`,
+needs the session database of the computer that made the run. Results are not committed with the plan. REQ-PA-0013, REQ-PA-0038, REQ-PA-0076, REQ-PA-0083, REQ-PA-0089.

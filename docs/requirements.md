@@ -224,18 +224,18 @@ Source: OPERATOR; `design/data-model-and-gating.md` §4. Status: shipped.
 - [ ] A test gets `asserted_only` or `satisfied` only when compliance is `yes` and conflict is a confident `no`, and gets `underspecified` for every other compliance and conflict combination at that step.
 - [ ] A test passes the same answers to the script twice and gets the same verdict, computed in code.
 
-## REQ-PA-0010: Coverage and run differences computed from run files
+## REQ-PA-0010: Coverage and run differences computed from recorded runs
 
 **Status:** shipped  
 
 ### Requirement Statement
 
-Definitions: Jev is TypeSafe's judge model at `api.typesafe.ai`, which answers questions about the scoped text it is sent. An item is one plan item a gate judges. A run file is the `anchor-runs/*.json` file written for one gate run. Coverage is the matrix of anchors by items that `jev_judge.py coverage` builds; a run-to-run difference is the verdicts changed, added or removed between two run files, as `jev_judge.py diff` reports them.
+Definitions: Jev is TypeSafe's judge model at `api.typesafe.ai`, which answers questions about the scoped text it is sent. An item is one plan item a gate judges. A recorded run is the run row of one live gate run and its result rows in plan-anchor's tables in the sc-decidr session database. Coverage is the matrix of anchors by items that `jev_judge.py coverage` builds; a run-to-run difference is the verdicts changed, added or removed between two recorded runs, as `jev_judge.py diff` reports them.
 
 **MUST statements:**
 
-- Coverage across items shall be computed from run files rather than asked of Jev.
-- Run-to-run differences shall be computed from run files rather than asked of Jev.
+- Coverage across items shall be computed from recorded runs rather than asked of Jev.
+- Run-to-run differences shall be computed from recorded runs rather than asked of Jev.
 
 ### Rationale
 
@@ -245,36 +245,59 @@ Source: PRD "Do the counting in code"; `design/data-model-and-gating.md` §5. St
 
 **Acceptance Criteria:**
 
-- [ ] A test computes coverage across items from run files and the script produces the coverage with no Jev call.
-- [ ] A test computes run-to-run differences from run files and the script produces the differences with no Jev call.
+- [ ] A test computes coverage across items from recorded runs and the script produces the coverage with no Jev call.
+- [ ] A test computes run-to-run differences from recorded runs and the script produces the differences with no Jev call.
 
-## REQ-PA-0013: Live run file contents
+## REQ-PA-0013: Recorded run contents
 
 **Status:** shipped  
 
 ### Requirement Statement
 
-Definitions: Jev is TypeSafe's judge model at `api.typesafe.ai`, which answers questions about the scoped text it is sent. A run file is the file one live run is written to. An anchor result is one anchor's result in a run file. A session row is the sc-agent session log row for one `session_id`; Jev's answers, `model_answered` and `attempts` are read from it.
+Definitions: A recorded run is the run row of one live run and its result rows in plan-anchor's tables in the sc-decidr session database.
 
 **MUST statements:**
 
-- Each live run shall be written to its own run file.
-- A run file shall copy the statement, quote and provenance it judged.
-- Each anchor result shall carry plan-anchor's own `anchor_id`.
-- Each anchor result shall carry the `session_id` of every Jev query that produced it (two when the request was confirmed, REQ-PA-0076).
-- A run file shall not contain Jev's answers, `model_answered` or `attempts`.
+- Each live run shall be recorded under its own `run_id`.
+- A recorded run shall copy the statement it judged.
+- A recorded run shall copy the quote it judged.
+- A recorded run shall copy the provenance it judged.
 
 ### Rationale
 
-Source: `design/data-model-and-gating.md` §1–2; OPERATOR (phase j session-log ruling, 2026-11-24). Status: shipped for the copied statement, quote and provenance; planned for `session_id` in place of the answers, `model_answered` and `attempts` (phase j).
+Source: `design/data-model-and-gating.md` §1–2; OPERATOR (phase j session-log ruling, 2026-11-24). Status: shipped.
 
 ### Success Criteria
 
 **Acceptance Criteria:**
 
-- [ ] A test performs a live run and finds the run written to its own run file containing a copy of the statement, quote and provenance it judged.
-- [ ] Each anchor result in the run file carries plan-anchor's own `anchor_id` and the `session_id` of every Jev query that produced the result, two `session_id` values when the request was confirmed (REQ-PA-0076).
-- [ ] The run file contains no Jev answers, no `model_answered` and no `attempts`; a test reads those from the sc-agent session row with the recorded `session_id`.
+- [ ] A test performs a live run and finds the run recorded under its own `run_id` with a copy of the statement, quote and provenance it judged.
+
+## REQ-PA-0089: Anchor result ids and Jev answers in recorded runs
+
+**Status:** shipped  
+
+### Requirement Statement
+
+Definitions: Jev is TypeSafe's judge model at `api.typesafe.ai`, which answers questions about the scoped text it is sent. A recorded run is the run row of one live run and its result rows in plan-anchor's tables in the sc-decidr session database. An anchor result is one anchor's result row. A session row is the session database row for one `session_id`; Jev's answers and `model_answered` are read from it. The attempts of a verdict are in its anchor result. The session row does not hold this count: it holds only the attempts of its own answered request, a query that failed has no session row, and one verdict can use several queries.
+
+**MUST statements:**
+
+- Each anchor result shall carry plan-anchor's own `anchor_id`.
+- Each anchor result shall carry the `session_id` of every Jev query that produced it (two when the request was confirmed, REQ-PA-0076).
+- A recorded run shall not contain Jev's answers.
+- A recorded run shall not contain `model_answered`.
+
+### Rationale
+
+Source: `design/data-model-and-gating.md` §1–2; OPERATOR (phase j session-log ruling, 2026-11-24). Status: shipped.
+
+### Success Criteria
+
+**Acceptance Criteria:**
+
+- [ ] Each anchor result in the recorded run carries plan-anchor's own `anchor_id` and the `session_id` of every Jev query that produced the result, two `session_id` values when the request was confirmed (REQ-PA-0076).
+- [ ] The recorded run contains no Jev answers and no `model_answered`; a test reads those from the session row with the recorded `session_id`.
 
 ## REQ-PA-0014: Failing report anchor, statement and quote
 
@@ -861,7 +884,10 @@ Source: CHANGELOG 0.8.3. Status: shipped (prompt text in `anchor-plan-review` an
 
 **MUST statements:**
 
-- The anchor record (`intent.md`, `anchors.json`, `anchors.md`, `anchor-runs/`) shall live in the current phase's plan folder, `docs/plans/phase-<current>/` with the phase id written out, named by `plan_dir` in `.sc/plan-anchor/settings.yaml`. `plan_anchor_settings.py set plan_dir` records it and `show` reports it; a value that is absolute, has an empty, `.` or `..` part, a backslash or a `<placeholder>` is `SETTINGS.INVALID_PLAN_DIR` in the file and `VALIDATION.INPUT` on `set`; the installer and `anchor_tracker.py write` keep it. The skill sets `A="$P/anchors.json"` from it and asks the user when it is unset; no shipped file names a literal folder. A new record's `plan` and `intent_ref` default to the folder holding `--anchors` and `intent.md` beside it.
+- The anchor record (`intent.md`, `anchors.json`, `anchors.md`) shall live in the current phase's plan folder, `docs/plans/phase-<current>/` with the phase id written out.
+- `plan_dir` in `.sc/plan-anchor/settings.yaml` shall name the current phase's plan folder.
+- A new record's `plan` shall default to the folder holding `--anchors`.
+- A new record's `intent_ref` shall default to the `intent.md` beside `--anchors`.
 
 ### Rationale
 
@@ -871,10 +897,74 @@ Source: OPERATOR (issue #58, 0.8.6). Status: shipped.
 
 **Acceptance Criteria:**
 
-- [ ] The anchor record (`intent.md`, `anchors.json`, `anchors.md`, `anchor-runs/`) lives in `docs/plans/phase-<current>/` with the phase id written out, named by `plan_dir` in `.sc/plan-anchor/settings.yaml`.
+- [ ] The anchor record (`intent.md`, `anchors.json`, `anchors.md`) lives in `docs/plans/phase-<current>/` with the phase id written out, named by `plan_dir` in `.sc/plan-anchor/settings.yaml`.
+- [ ] A new record's `plan` and `intent_ref` default to the folder holding `--anchors` and `intent.md` beside it.
+
+## REQ-PA-0090: Recording, reporting and keeping plan_dir
+
+**Status:** shipped  
+
+### Requirement Statement
+
+**MUST statements:**
+
+- `plan_anchor_settings.py set plan_dir` shall record `plan_dir` in `.sc/plan-anchor/settings.yaml`.
+- `plan_anchor_settings.py show` shall report `plan_dir`.
+- The installer shall keep the `plan_dir` value in `.sc/plan-anchor/settings.yaml`.
+- `anchor_tracker.py write` shall keep the `plan_dir` value in `.sc/plan-anchor/settings.yaml`.
+
+### Rationale
+
+Source: OPERATOR (issue #58, 0.8.6). Status: shipped.
+
+### Success Criteria
+
+**Acceptance Criteria:**
+
 - [ ] `plan_anchor_settings.py set plan_dir` records `plan_dir`, `show` reports it, and the installer and `anchor_tracker.py write` keep it.
+
+## REQ-PA-0091: Invalid plan_dir values
+
+**Status:** shipped  
+
+### Requirement Statement
+
+**MUST statements:**
+
+- A `plan_dir` value in `.sc/plan-anchor/settings.yaml` that is absolute, has an empty, `.` or `..` part, a backslash or a `<placeholder>` shall be `SETTINGS.INVALID_PLAN_DIR`.
+- A `plan_dir` value given to `plan_anchor_settings.py set` that is absolute, has an empty, `.` or `..` part, a backslash or a `<placeholder>` shall be `VALIDATION.INPUT`.
+
+### Rationale
+
+Source: OPERATOR (issue #58, 0.8.6). Status: shipped.
+
+### Success Criteria
+
+**Acceptance Criteria:**
+
 - [ ] Tests give a `plan_dir` that is absolute, has an empty, `.` or `..` part, a backslash or a `<placeholder>`, and each is `SETTINGS.INVALID_PLAN_DIR` in the file and `VALIDATION.INPUT` on `set`.
-- [ ] The skill sets `A="$P/anchors.json"` from `plan_dir` and asks the user when `plan_dir` is unset, no shipped file names a literal folder, and a new record's `plan` and `intent_ref` default to the folder holding `--anchors` and `intent.md` beside it.
+
+## REQ-PA-0092: Skill use of plan_dir
+
+**Status:** shipped  
+
+### Requirement Statement
+
+**MUST statements:**
+
+- The skill shall set `A="$P/anchors.json"` from `plan_dir`.
+- When `plan_dir` is unset, the skill shall ask the user.
+- No shipped file shall name a literal plan folder.
+
+### Rationale
+
+Source: OPERATOR (issue #58, 0.8.6). Status: shipped.
+
+### Success Criteria
+
+**Acceptance Criteria:**
+
+- [ ] The skill sets `A="$P/anchors.json"` from `plan_dir` and asks the user when `plan_dir` is unset, and no shipped file names a literal plan folder.
 
 ## Session log and run records (phase j)
 
@@ -882,7 +972,7 @@ Source: OPERATOR (issue #58, 0.8.6). Status: shipped.
 
 ## REQ-PA-0083: Dry-run behavior
 
-**Status:** planned  
+**Status:** shipped  
 
 ### Requirement Statement
 
@@ -892,7 +982,7 @@ Source: OPERATOR (issue #58, 0.8.6). Status: shipped.
 
 ### Rationale
 
-Source: OPERATOR (phase j session-log ruling, 2026-11-24); INTENT "Success"; retired ANC-006 (requirement retained). Status: planned (phase j; today a dry run writes a run file marked `dry_run`, and `tournament --dry-run` writes `requests.dry-run.jsonl` in `--out`).
+Source: OPERATOR (phase j session-log ruling, 2026-11-24); INTENT "Success"; retired ANC-006 (requirement retained). Status: shipped. A dry run shows its requests on stdout and records no row: `batch` and `bead-batch` in the `request` field of each result line, the other commands in `data.requests`. The key and bearer tokens are redacted.
 
 ### Success Criteria
 
