@@ -113,11 +113,11 @@ import json
 import os
 import pathlib
 import re
-import stat
 import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from typing import Any, Callable, Mapping, NamedTuple, Optional
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -285,18 +285,9 @@ def load_record(path: str) -> Result[dict, ClientError]:
 def write_text_atomic(path: str, text: str) -> None:
     p = pathlib.Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(prefix=f".{p.name}.", suffix=".tmp", dir=p.parent)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as stream:
-            stream.write(text)
-        if p.exists():
-            os.chmod(tmp, stat.S_IMODE(p.stat().st_mode))
-        os.replace(tmp, p)
-    finally:
-        try:
-            os.unlink(tmp)
-        except FileNotFoundError:
-            pass
+    tmp = p.with_name(f"{p.name}.{uuid.uuid4().hex}.tmp")
+    tmp.write_text(text, encoding="utf-8")
+    tmp.replace(p)
 
 
 def save_json(path: str, obj: dict) -> None:
@@ -1856,7 +1847,11 @@ def ask_jev_once(run, body: dict, questions: dict, fixture, fixture_keys: tuple)
     Returns Ok((validated response, meta)), or Err(ClientError) (FIXTURE.MISSING when the fixture lacks every key).
     """
     if fixture is not None:
-        fx = fixture_value(fixture, fixture_keys)
+        fx = None
+        for key in fixture_keys:
+            fx = fixture.get(key)
+            if fx is not None:
+                break
         if fx is None:
             return fail("FIXTURE.MISSING", f"answers fixture has no entry for {fixture_keys[0]} (or '*')",
                         action=f"Add an entry for {fixture_keys[0]} (or '*') to the answers file.")
@@ -1894,19 +1889,10 @@ def prepare_question_sets(ctx: dict, anchors: list) -> Result[list, ClientError]
     return Ok(prepared)
 
 
-def fixture_value(fixture: dict, keys: tuple, empty_is_missing: bool = False):
-    """Find the first present fixture key; callers choose whether an empty value falls through."""
-    for key in keys:
-        value = fixture.get(key)
-        if value is not None and (value or not empty_is_missing):
-            return value
-    return None
-
-
 def _first_answer(ctx: dict, a: dict, qs: dict, body: dict, meta: dict, fixture_key) -> Result[tuple, ClientError]:
     """The first answer for one anchor: the fixture entry when a fixture is given, else the live policy. Ok((response, meta))."""
     if ctx["answers_fixture"] is not None:
-        fx = fixture_value(ctx["answers_fixture"], (fixture_key(a), "*"), empty_is_missing=True)
+        fx = ctx["answers_fixture"].get(fixture_key(a)) or ctx["answers_fixture"].get("*")
         if fx is None:
             return fail("FIXTURE.MISSING", f"answers fixture has no entry for {fixture_key(a)} (or '*')",
                         action=f"Add an entry for {fixture_key(a)} (or '*') to the answers file.")
@@ -1953,7 +1939,7 @@ def ask_triage(ctx: dict, a: dict, qs: dict, deferred: set, item: dict, fixture_
     recorded on the cell (triage_error) and costs nothing else."""
     asked = {k: v for k, v in qs["questions"].items() if k in deferred}
     if ctx["answers_fixture"] is not None:
-        fx = fixture_value(ctx["answers_fixture"], (fixture_key(a), "*"), empty_is_missing=True) or {}
+        fx = ctx["answers_fixture"].get(fixture_key(a)) or ctx["answers_fixture"].get("*") or {}
         given = {k: v for k, v in fx.items() if k in asked}  # a fixture may leave triage questions out
         parsed = fixture_response(given, {k: asked[k] for k in given}) if given else Ok({"answers": {}})
         if isinstance(parsed, Err):
@@ -3538,7 +3524,7 @@ def trace_provenance(records: list, cells: list, overlap) -> None:
     for r in records:
         if r["id"] in wanted:
             r["provenance"] = [dict({"statement_index": i, "statement": st}, **statement_provenance(r.get("_repo", ""), st))
-                               for i, st in enumerate(record_statements(r, decision_fallback=True))]
+                               for i, st in enumerate(record_statements(r))]
 
 
 def record_text(r: dict) -> str:
@@ -3546,7 +3532,7 @@ def record_text(r: dict) -> str:
     raptor = r["raptor"]
     head = [v.get("text") if isinstance(v, dict) else v for v in (raptor.get("requirement_statement"), raptor.get("context"))]
     return "\n".join([f"{r['id']}: {raptor.get('title', '')}", next((h for h in head if h), ""),
-                      *(f"- {s}" for s in record_statements(r, decision_fallback=True))])
+                      *(f"- {s}" for s in record_statements(r))])
 
 
 def overlap_partners(cells: list) -> dict:
@@ -3568,7 +3554,7 @@ def overlap_jobs(model: str, partners: dict, by_id: dict) -> tuple:
     for item, ids in partners.items():
         questions = {}
         for pid in ids:
-            for i, statement in enumerate(record_statements(by_id[pid], decision_fallback=True)):
+            for i, statement in enumerate(record_statements(by_id[pid])):
                 qid = f"{pid.replace('-', '_')}_s{i}"
                 questions[qid] = {"type": "choice", "criteria": OVERLAP_CRITERIA,
                                   "instructions": f"Does item.text already state this obligation from {pid}?\nOBLIGATION: {statement}"}
@@ -3595,7 +3581,7 @@ def overlap_summary(overlap: list, records: list) -> dict:
         if o["class"] == "duplicate":
             restated.setdefault(o["partner"], set()).add(o["statement_index"])
     per_record = {r["id"]: {"statements_restated": len(restated.get(r["id"], ())),
-                             "statements_total": len(record_statements(r, decision_fallback=True))}
+                             "statements_total": len(record_statements(r))}
                   for r in records}
     return {"per_record": per_record,
             "fully_restated": [rid for rid, n in per_record.items() if n["statements_total"] and n["statements_restated"] == n["statements_total"]]}
@@ -3906,13 +3892,11 @@ def bead_request_lines(args, reader: TrackerReader) -> Result[list, ClientError]
                 continue  # a closed candidate was rejected; its record stays in the tracker
             child_id = str(child["id"])
             candidate = child
-            if not isinstance(child.get("description"), str) or not isinstance(child.get("status"), str):
+            if not isinstance(child.get("description"), str):
                 shown = reader.show(child_id)
                 if isinstance(shown, Err):
-                    continue  # a missing child must not discard the other candidates
-                candidate = {**child, **shown.value}
-                if candidate.get("status") == "closed":
-                    continue
+                    return shown
+                candidate = shown.value
             cand = bead_candidate(base.value, a, args.gate, candidate, child_id)
             if isinstance(cand, Err):
                 return cand

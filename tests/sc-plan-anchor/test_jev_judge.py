@@ -1407,6 +1407,11 @@ class JudgeFixtureTests(JevTestCase):
         self.assertEqual((code, out["success"], out["error"]["code"]), (2, False, "FIXTURE.MISSING"))
         self.assertEqual((out["data"]["summary"]["pass"], out["data"]["summary"]["errors"]), (False, ["ANC-001"]))
 
+    def test_empty_star_fixture_is_passed_to_the_answer_parser(self):
+        fixture = write(self.d.name, "answers.json", {"*": {}})
+        code, out = self.judge("--anchor", "ANC-001", "--answers-file", fixture)
+        self.assertEqual((code, out["error"]["code"]), (2, "DECIDR.RESPONSE_INVALID"))
+
     def test_malformed_fixture_answer_is_response_invalid(self):
         cases = {
             "answer IDs": lambda answers: answers.update({"unexpected": answers.pop("relevant")}),
@@ -2435,24 +2440,34 @@ class ComposeHeadingTests(JevTestCase):
 
 
 class AtomicTextTests(JevTestCase):
-    def test_atomic_write_uses_unique_temporaries_and_keeps_destination_mode(self):
+    def test_atomic_write_uses_unique_temporaries_and_base_file_modes(self):
         with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "answers.json"
-            path.write_text("old", encoding="utf-8")
-            path.chmod(0o640)
+            root = Path(directory)
+            path = root / "answers.json"
+            reference = root / "reference.txt"
             replaced = []
-            replace = os.replace
+            replace = Path.replace
 
             def recording_replace(source, destination):
                 replaced.append(Path(source))
                 replace(source, destination)
 
-            with mock.patch.object(jj.os, "replace", side_effect=recording_replace):
-                jj.write_text_atomic(str(path), "first")
-                jj.write_text_atomic(str(path), "second")
+            current_umask = os.umask(0o022)
+            try:
+                reference.write_text("reference", encoding="utf-8")
+                with mock.patch.object(Path, "replace", autospec=True, side_effect=recording_replace):
+                    jj.write_text_atomic(str(path), "first")
+                    self.assertEqual(path.read_text(encoding="utf-8"), "first")
+                    self.assertEqual(path.stat().st_mode & 0o777, reference.stat().st_mode & 0o777)
+                    path.chmod(0o640)
+                    jj.write_text_atomic(str(path), "second")
+            finally:
+                os.umask(current_umask)
 
             self.assertEqual(path.read_text(encoding="utf-8"), "second")
-            self.assertEqual(path.stat().st_mode & 0o777, 0o640)
+            self.assertEqual(path.stat().st_mode & 0o777, reference.stat().st_mode & 0o777)
+            if os.name == "posix":
+                self.assertEqual(path.stat().st_mode & 0o777, 0o644)
             self.assertEqual(len(replaced), 2)
             self.assertNotEqual(replaced[0], replaced[1])
             self.assertTrue(all(not temporary.exists() for temporary in replaced))

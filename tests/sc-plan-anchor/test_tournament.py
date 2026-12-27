@@ -666,6 +666,7 @@ class BeadBatchTests(TournamentCase):
             f"#!{sys.executable}\nimport json, sys\ndb = json.load(open({db!r}))\n"
             f"open({str(calls)!r}, 'a').write(' '.join(sys.argv[1:]) + '\\n')\n"
             "args = [a for a in sys.argv[1:] if a != '--json']\n"
+            "if args == ['show', 'ex-c1']:\n    sys.exit(4)\n"
             "if args[0] == 'show':\n    print(json.dumps([db[i] for i in args[1:]]))\n"
             "elif args[0] == 'children':\n    print(json.dumps([b for b in db.values() if b.get('parent') == args[1]]))\n"
             "else:\n    sys.exit(3)\n", encoding="utf-8")
@@ -744,6 +745,12 @@ class BeadBatchTests(TournamentCase):
         self.anchors = self.put("plan/anchors.json", record(anchor(beads={"anchor": None, "plan_questions": "ex-7", "dev_questions": None})))
         code, out = self.bead_batch("--emit")
         self.assertEqual((code, out["error"]["code"]), (2, "QUESTIONS.BEAD_MALFORMED"), out)
+
+    def test_unreadable_candidate_child_returns_the_tracker_error(self):
+        child = dict(self.BEADS["ex-c1"], description=None)
+        self.put("bin/beads.json", dict(self.BEADS, **{"ex-c1": child}))
+        code, out = self.bead_batch("--candidates", "--emit")
+        self.assertEqual((code, out["error"]["code"]), (2, "TRACKER.READ"), out)
 
 
 if __name__ == "__main__":
