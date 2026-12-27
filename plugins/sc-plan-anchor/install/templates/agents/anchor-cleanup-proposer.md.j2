@@ -21,7 +21,7 @@ Propose fixes for one record-trace slice, judging the stale side from git proven
 
 All required:
 
-- `trace_path`: `jev_judge.py trace` JSON: `records[]` (Raptor-served; red, yellow and duplicate records have per-statement `provenance`), `anchors[]`, `cells[]`, `overlap[]`.
+- `trace_path`: the trace report's `sources/trace.json`: `records[]` (Raptor-served; red, yellow and duplicate records have per-statement `provenance`), `anchors[]`, `cells[]`, `overlap[]`.
 - `slice`: any of `cells` (`<record>/<anchor>`), `duplicates` (`<item>/<partner>/<statement_index>`, 0-based), `records` (unanchored ids).
 - `repositories`: code checkouts to Read/Grep for citations.
 - `wave`: all proposals' wave.

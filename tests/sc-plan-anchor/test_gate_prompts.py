@@ -107,7 +107,7 @@ class FreeFormSprintDryRunTests(unittest.TestCase):
                     proc = run_test_child(
                         [sys.executable, str(SCRIPT), "judge", "--anchors", str(EXAMPLE_ANCHORS), "--gate", gate,
                          "--all", "--item-id", "bi-1", "--item-title", "Anchor data model",
-                         "--item-file", str(item), "--run-dir", str(Path(tmp) / f"runs-{gate}"), "--dry-run"],
+                         "--item-file", str(item), "--dry-run"],
                         capture_output=True, text=True)
                     self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
                     out = json.loads(proc.stdout)
@@ -117,7 +117,6 @@ class FreeFormSprintDryRunTests(unittest.TestCase):
                     self.assertTrue(data["requests"])
                     for request in data["requests"]:
                         self.assertEqual(request["state"]["item"], {"id": "bi-1", "title": "Anchor data model", "text": FREE_FORM})
-                    self.assertTrue(Path(data["run_path"]).is_file())
 
 
 if __name__ == "__main__":

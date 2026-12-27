@@ -53,8 +53,8 @@ def main():
         results.mkdir(parents=True, exist_ok=True)
         junit = results / f'{args.platform}.xml'
         test_file = ROOT / 'tests/integration/test_installed_wheel.py'
-        cases = [f'{test_file}::{name}' for name in ('test_judge_writes_real_run_artifact',
-                 'test_batch_preserves_correlation_and_durable_log', 'test_invalid_key_maps_auth_and_withholds_body',
+        cases = [f'{test_file}::{name}' for name in ('test_judge_records_a_real_run',
+                 'test_batch_preserves_correlation_and_records_its_rows', 'test_invalid_key_maps_auth_and_withholds_body',
                  'test_default_keychain_succeeds_or_times_out')]
         with tempfile.TemporaryDirectory(prefix='plan-anchor-integration-') as scratch:
             completed = subprocess.run([str(python), '-m', 'pytest', *cases, '-v',

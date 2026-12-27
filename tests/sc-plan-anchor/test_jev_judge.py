@@ -22,7 +22,7 @@ SKILL = ROOT / "plugins" / "sc-plan-anchor" / "install" / "templates" / "skills"
 from layout_support import SCRIPTS  # noqa: E402 - the scripts as installed for one tracker
 sys.path.insert(0, str(SCRIPTS))
 import jev_judge as jj  # noqa: E402
-from jev_test_support import QUOTE, STATEMENT, anchor, record, run_cli, write  # noqa: E402
+from jev_test_support import JevTestCase, LoopbackRun, core_run, PLAN_QS, QUOTE, STATEMENT, anchor, record, run_cli, test_environment, write  # noqa: E402
 
 PLAN_ROLES = {"relevance": "relevant", "compliance": "addressed", "conflict": "contradicted"}
 DEV_ROLES = {"relevance": "relevant", "compliance": "implemented", "conflict": "violated", "evidence": "evidenced"}
@@ -84,11 +84,7 @@ def dev_answers(rel="yes", comp="yes", conf="no", evid="yes", p=0.9, evid_p=None
 
 @contextlib.contextmanager
 def env(**values):
-    # Unit fixtures never contact a provider or access a developer's platform credential store.
-    missing_key = json.dumps({"error": {"id": "auth.credentials", "category": "auth", "message": "missing key", "attempts": 0}})
-    with mock.patch.dict(os.environ, values, clear=True), \
-            mock.patch("sc_agent.Cancel", return_value=mock.Mock()), \
-            mock.patch("sc_agent.send", return_value=__import__("sc_decidr_test_double").envelope(missing_key)):
+    with mock.patch.dict(os.environ, dict(test_environment(os.environ["HOME"]), **values), clear=True):
         yield
 
 
@@ -157,13 +153,12 @@ class Transport:
 
 def client_transport(transport):
     """Adapt controlled outcomes to the shared client's public (JSON line, category code) seam."""
-    def send(request, *, timeout_secs=None, **kwargs):
+    def send(body, **_options):
         key = os.environ.get("TYPESAFE_API_KEY", "").strip()
         if not key or any(ord(char) < 33 or ord(char) > 126 for char in key):
             detail = {"id": "auth.credentials", "category": "auth", "message": "missing or invalid key", "attempts": 0}
             return wheel_line({"error": detail})
-        body = json.loads(request) if isinstance(request, str) else request
-        got = transport(body, timeout_secs)
+        got = transport(body, None)
         if isinstance(got, jj.Ok):
             request_questions = set(body.get("questions", {})) if isinstance(body, dict) else set()
             response_answers = got.value.get("answers")
@@ -197,12 +192,21 @@ def client_transport(transport):
 
 @contextlib.contextmanager
 def stub_client(transport):
-    with mock.patch("sc_agent.send", side_effect=client_transport(transport)), \
-            mock.patch("sc_agent.Cancel", return_value=mock.Mock()):
+    with mock.patch("jev_test_support.reply", side_effect=client_transport(transport)):
         yield
 
 
-class CredentialLookupTests(unittest.TestCase):
+class CredentialLookupTests(JevTestCase):
+    BODY = {"model": "jev", "state": {}, "questions": PLAN_QS["questions"]}
+
+    def ask(self, got, **options):
+        """One `call_jev` on a real Run whose reply is ``got``."""
+        with consented(), mock.patch("jev_test_support.reply", return_value=got) as sent:
+            run = jj.decidr_client.open_run("judge", model="jev", timeout_secs=45)["value"]
+            result = jj.call_jev(run, self.BODY, **options)
+            jj.decidr_client.close_run(run)
+        return result, sent
+
     def test_wheel_categories_have_specific_codes_and_actions(self):
         cases = {
             "config": ("DECIDR.CONFIG", "configuration"),
@@ -212,9 +216,7 @@ class CredentialLookupTests(unittest.TestCase):
         for category, (code, action) in cases.items():
             with self.subTest(category=category):
                 detail = {"id": "example.error", "category": category, "message": "controlled failure", "action": action}
-                with consented(), mock.patch("sc_agent.Cancel", return_value=mock.Mock()), \
-                        mock.patch("sc_agent.send", return_value=wheel_line({"error": detail})):
-                    result = failure(jj.call_jev({"model": "jev-latest", "state": {}, "questions": {}}, 30))
+                result = failure(self.ask(wheel_line({"error": detail}))[0])
                 self.assertEqual(result.code, code)
                 self.assertIn(action, result.action)
                 self.assertEqual(result.message, "controlled failure")
@@ -225,17 +227,12 @@ class CredentialLookupTests(unittest.TestCase):
             "DECIDR.INVALID_RESULT": "invalid sc-decidr result",
             "DEPENDENCY.SC_DECIDR": "Install sc-decidr",
         }
-        settings = mock.Mock(gate="plan", model="jev", timeout=30, max_workers=1)
         for code, action in cases.items():
             for batch in (False, True):
-                with self.subTest(code=code, batch=batch), consented(), \
-                        mock.patch("sc_agent.Cancel", return_value=mock.Mock()), \
-                        mock.patch.object(jj, "load_question_set", return_value=jj.Ok({"roles": {}})), \
+                with self.subTest(code=code, batch=batch), \
                         mock.patch.object(jj.decidr_client, "call_batch_results" if batch else "call_result",
                                           return_value={"ok": False, "error": jj.ClientError(code, "controlled failure", action=action)}):
-                    result = (jj._live_batch_results([], settings, Path("unused"), False) if batch else
-                              jj.call_jev({"model": "jev-latest", "state": {}, "questions": {}}, 30))
-                    error = failure(result)
+                    error = failure(jj.send_jobs(None, []) if batch else jj.call_jev(None, self.BODY))
                     self.assertEqual((error.code, error.message), (code, "controlled failure"))
                     self.assertIn(action, error.action)
 
@@ -245,30 +242,18 @@ class CredentialLookupTests(unittest.TestCase):
             jj.decidr_client.remote_preflight(args.repository_root, "anchor text")
         consent.assert_called_once_with(args.repository_root, "anchor text")
 
-    def test_call_forwards_keyring_overrides_to_shared_client_without_forwarding_a_key_or_session_log(self):
-        token = mock.Mock()
-        response = {"model": "jev-x", "answers": plan_answers()}
-        with consented(), mock.patch("sc_agent.Cancel", return_value=token), \
-                mock.patch("sc_agent.send", return_value=wheel_line({"response": response})) as send, \
-                mock.patch.object(jj.decidr_client, "call_result", wraps=jj.decidr_client.call_result) as boundary:
-            result = jj.call_jev({"model": "jev-latest", "state": {}, "questions": {}}, 45)
-        self.assertIsInstance(result, jj.Ok)
-        self.assertEqual(result.value["model"], response["model"])
-        self.assertEqual(result.value["answers"]["relevant"].choice, "yes")
-        self.assertEqual(result.value["answers"]["relevant"].confidence, 0.9)
-        args, kwargs = send.call_args
-        self.assertIsInstance(args[0], str)
-        self.assertEqual(json.loads(args[0]), {"model": "jev-latest", "state": {}, "questions": {}})
-        self.assertEqual((kwargs["project"], kwargs["agent_role"], boundary.call_args.kwargs["abort_on"]),
-                         (None, "plan-anchor", frozenset({"auth"})))
-        self.assertEqual(("keyring_service" in kwargs, "keyring_account" in kwargs, kwargs["timeout_secs"]),
-                         (False, False, 45))
-        self.assertIs(kwargs["cancel"], token)
-        self.assertEqual([name for name in kwargs if "key" in name.lower()
-                          and name not in {"keyring_service", "keyring_account"}], [])
-        self.assertNotIn("session_log", kwargs)
+    def test_call_sends_the_request_on_the_run_and_returns_its_session(self):
+        result, sent = self.ask(wheel_line({"response": {"model": "jev-x", "answers": plan_answers()}}))
+        value = ok(result)
+        self.assertEqual((value["model"], value["attempts"]), ("jev-x", 1))
+        self.assertEqual((value["answers"]["relevant"].choice, value["answers"]["relevant"].confidence), ("yes", 0.9))
+        self.assertEqual(sent.call_args.args, (self.BODY,))
+        self.assertEqual([(o["model"], o["project"], o["agent_role"], o["mode"], o["timeout_secs"]) for o in LoopbackRun.options],
+                         [("jev", None, "plan-anchor", "judge", 45)])
+        self.assertEqual([name for name in LoopbackRun.options[0] if "key" in name.lower()], [])
+        self.assertEqual(self.rows("SELECT session_id FROM responses"), [[value["session_id"]]])
 
-    def test_wheel_failures_are_forwarded_once_with_overrides_and_attempts(self):
+    def test_wheel_failures_are_forwarded_once_with_attempts(self):
         cases = (("auth.credentials", "auth", "AUTH.CREDENTIALS", 0, 401),
                  ("http.provider_busy", "busy", "DECIDR.OVERLOADED", 5, 529),
                  ("http.network", "network", "DECIDR.NETWORK", 2, None))
@@ -276,27 +261,14 @@ class CredentialLookupTests(unittest.TestCase):
             with self.subTest(category=category):
                 detail = {"id": identifier, "category": category, "message": "provider detail",
                           "attempts": attempts, "status": status}
-                token = mock.Mock()
-                with consented(), mock.patch("sc_agent.Cancel", return_value=token), \
-                        mock.patch("sc_agent.send", return_value=wheel_line({"error": detail})) as send, \
-                        mock.patch.object(jj.decidr_client, "call_result", wraps=jj.decidr_client.call_result) as boundary:
-                    result = jj.call_jev({"model": "jev-latest", "state": {}, "questions": {}}, 45)
-                send.assert_called_once()
-                self.assertIsInstance(result, jj.Err)
-                self.assertEqual((result.error.code, result.error.attempts, result.error.status),
-                                 (code, attempts, status))
-                expected = "provider detail"
-                self.assertEqual(result.error.message, expected)
-                kwargs = send.call_args.kwargs
-                self.assertEqual(("keyring_service" in kwargs, "keyring_account" in kwargs, boundary.call_args.kwargs["abort_on"]),
-                                 (False, False, frozenset({"auth"})))
-                self.assertIs(kwargs["cancel"], token)
+                result, sent = self.ask(wheel_line({"error": detail}))
+                sent.assert_called_once()
+                error = failure(result)
+                self.assertEqual((error.code, error.attempts, error.status, error.message), (code, attempts, status, "provider detail"))
 
     def test_missing_key_is_the_wheels_typed_auth_error(self):
         auth = {"id": "auth.credentials", "category": "auth", "message": "no key", "attempts": 0}
-        with consented(), mock.patch("sc_agent.Cancel", return_value=mock.Mock()), \
-                mock.patch("sc_agent.send", return_value=wheel_line({"error": auth})):
-            error = failure(jj.call_jev({"model": "jev-latest", "state": {}, "questions": {}}, 30))
+        error = failure(self.ask(wheel_line({"error": auth}))[0])
         self.assertEqual((error.code, error.message, error.attempts),
                          ("AUTH.CREDENTIALS", "no key", 0))
         self.assertEqual(error.data["message"], "no key")
@@ -347,20 +319,19 @@ class Judged:
         self.item_path = write(d, "item.txt", item_text)
         self.sleeps = []
         argv = ["judge", "--anchors", self.anchors_path, "--gate", gate, "--all", "--item-id", "ex-42",
-                "--item-file", self.item_path, "--run-dir", str(Path(d) / "runs"), *extra_args]
+                "--item-file", self.item_path, *extra_args]
         with contextlib.ExitStack() as stack:
             stack.enter_context(env(**(LIVE_ENV if env_values is None else env_values)))
             if consent:
                 stack.enter_context(consented())
-            stack.enter_context(mock.patch("sc_agent.send", side_effect=client_transport(transport)))
-            stack.enter_context(mock.patch("sc_agent.Cancel", return_value=mock.Mock()))
+            stack.enter_context(stub_client(transport))
             self.code, self.out = run_cli(argv)
         self.run = self.out.get("data") if isinstance(self.out, dict) else None
         self.result = self.run["results"][0] if self.run and self.run.get("results") else None
 
 
 # --------------------------------------------------------------------------- #
-class AddTests(unittest.TestCase):
+class AddTests(JevTestCase):
     def test_next_anc_id_allocation(self):
         self.assertEqual(ok(jj.next_anc_id(record())), "ANC-001")
         rec = record(anchor("ANC-003"), anchor("ANC-010"), anchor("REQ-014", source_type="REQ", source_ref="REQ-014"), {"id": 7})
@@ -409,7 +380,7 @@ class AddTests(unittest.TestCase):
             self.assertEqual((code, out["error"]["code"]), (2, "VALIDATION.INPUT"))
 
 
-class QuoteTests(unittest.TestCase):
+class QuoteTests(JevTestCase):
     """The statement is authored and testable; the quote is the user's verbatim words."""
 
     def test_anc_requires_a_quote(self):
@@ -475,8 +446,8 @@ class QuoteTests(unittest.TestCase):
             code, out = run_cli(["validate", "--anchors", path])
             self.assertEqual((code, out["success"], out["error"], out["data"]["valid"]), (0, True, None, False))
             self.assertIn("ANC-001: quote missing; record the user's verbatim words", out["data"]["problems"])
-            # an old run file: the report falls back to the statement as the quote
-            run = make_run(d, "old-run.json", "plan", "ex-1", "2026-10-09T10:00:00+00:00", {"ANC-001": "not_addressed", "REQ-014": "contradicted"}, with_quote=False)
+            # without a recorded quote the report falls back to the statement
+            run = make_run("r", "plan", "ex-1", {"ANC-001": "not_addressed", "REQ-014": "contradicted"}, with_quote=False)
             code, md = run_cli(["report", "--run", run, "--format", "md"])
             self.assertIn(f'Anchor: {STATEMENT} You said (planning session, Oct 9): "{STATEMENT}" This bead', md)
             self.assertIn(f"Anchor: {REQ_STATEMENT} This bead proposes", md)
@@ -494,8 +465,7 @@ class QuoteTests(unittest.TestCase):
             anchors_path = write(d, "a.json", record(anchor()))
             item = write(d, "item.txt", "Sprint 2 copies the legacy crates.")
             with env():
-                code, out = run_cli(["judge", "--anchors", anchors_path, "--gate", "plan", "--all", "--item-id", "ex-1", "--item-file", item, "--dry-run",
-                                     "--out", str(Path(d) / "dry.json")])
+                code, out = run_cli(["judge", "--anchors", anchors_path, "--gate", "plan", "--all", "--item-id", "ex-1", "--item-file", item, "--dry-run"])
             self.assertEqual(out["data"]["requests"][0]["state"]["anchor"], {"id": "ANC-001", "statement": STATEMENT, "scope": "the runtime crates"})
             with env():
                 code, out = run_cli(["check-fixtures", "--anchors", write(d, "f.json", record(anchor(fixtures={"pass": ["copies the legacy repo"], "fail": []}))),
@@ -515,7 +485,7 @@ class QuoteTests(unittest.TestCase):
         self.assertIn(f"Anchor: {by_id['ANC-012']['statement']}\n\n> {by_id['ANC-012']['quote']}", md)
 
 
-class LintTests(unittest.TestCase):
+class LintTests(JevTestCase):
     def lint(self, statement, quote=QUOTE, source_type="ANC"):
         return jj.lint_statement(statement, quote, source_type)
 
@@ -616,7 +586,7 @@ class LintTests(unittest.TestCase):
                                                                "not phrased as a testable requirement"])
 
 
-class DedupeTests(unittest.TestCase):
+class DedupeTests(JevTestCase):
     A = STATEMENT.replace("created by copying", "created by importing")
 
     def test_tokens_and_jaccard(self):
@@ -766,7 +736,7 @@ def rubric_answers(**overrides):
     return answers
 
 
-class RubricTests(unittest.TestCase):
+class RubricTests(JevTestCase):
     def test_frozen_calibration_corpus_covers_required_cases(self):
         corpus_path = ASSETS / "fixtures" / "testability-calibration.v2.json"
         corpus = json.loads(corpus_path.read_text())
@@ -991,7 +961,7 @@ class RubricTests(unittest.TestCase):
             self.assertEqual(len(t.bodies), 2)
 
 
-class KindTests(unittest.TestCase):
+class KindTests(JevTestCase):
     """Anchor kind: directive (default), prohibition (compliance role ignored), structural (plan gate skips Jev)."""
 
     def test_update_explicit_directive_replaces_legacy_or_missing_kind(self):
@@ -1064,9 +1034,9 @@ class KindTests(unittest.TestCase):
             self.assertEqual(j.run["summary"]["counts"], {"satisfied": 1, "deterministic_only": 1})
             self.assertTrue(j.run["summary"]["pass"])
             self.assertEqual([r["anchor_id"] for r in j.run["results"]], ["ANC-001", "ANC-002"])  # sorted after the passing verdicts
-            code, md = run_cli(["report", "--run", j.run["path"], "--format", "md"])
+            code, md = run_cli(["report", "--run", j.run["run_id"], "--format", "md"])
             self.assertNotIn("ANC-002", md)  # non-failing: hidden without --all
-            code, md = run_cli(["report", "--run", j.run["path"], "--format", "md", "--all"])
+            code, md = run_cli(["report", "--run", j.run["run_id"], "--format", "md", "--all"])
             self.assertIn("> **ex-42 · ANC-002 · deterministic only** Anchor: Every sprint bead names one architectural layer (a)-(d). You said", md)
             # dry run sends nothing for it either
             j = Judged(d, Transport(), anchors=anchors, extra_args=["--dry-run"])
@@ -1094,8 +1064,7 @@ class KindTests(unittest.TestCase):
             item = write(d, "item.txt", "Sprint 2 copies the crates and adds no dependencies.")
             answers = write(d, "answers.json", {"*": plan_answers(comp="no", conf="no")})
             with env():
-                code, out = run_cli(["judge", "--anchors", path, "--gate", "plan", "--all", "--item-id", "ex-1", "--item-file", item, "--answers-file", answers,
-                                     "--run-dir", str(Path(d) / "runs")])
+                code, out = run_cli(["judge", "--anchors", path, "--gate", "plan", "--all", "--item-id", "ex-1", "--item-file", item, "--answers-file", answers])
             self.assertEqual((code, out["data"]["results"][0]["verdict"], out["data"]["results"][0]["kind"]), (0, "satisfied", "prohibition"))
             with env():
                 code, out = run_cli(["check-fixtures", "--anchors", write(d, "f.json", record(anchor(kind="prohibition", fixtures={"pass": ["adds nothing"], "fail": ["adds tokio"]}))),
@@ -1103,7 +1072,7 @@ class KindTests(unittest.TestCase):
             self.assertEqual((code, [c["verdict"] for c in out["data"]["checks"]]), (0, ["satisfied", "contradicted"]))
 
 
-class LeaningTests(unittest.TestCase):
+class LeaningTests(JevTestCase):
     def test_leaning_is_the_verdict_by_choices_alone(self):
         self.assertEqual(jj.leaning_of(plan_answers(comp="no", p=0.3), PLAN_ROLES, "directive"), "not_addressed")
         self.assertEqual(jj.leaning_of(plan_answers(conf="yes", p=0.2), PLAN_ROLES, "directive"), "contradicted")
@@ -1115,10 +1084,9 @@ class LeaningTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             path = write(d, "anchors.json", record(anchor(), anchor("ANC-002", statement="The CLI layer only parses arguments and prints JSON.", quote="keep the CLI thin")))
             item = write(d, "item.txt", "Sprint 2 copies the crates.")
-            answers = write(d, "answers.json", {"ANC-001": plan_answers(comp="no", comp_p=0.45), "ANC-002": plan_answers()})
-            with env():
-                code, out = run_cli(["judge", "--anchors", path, "--gate", "plan", "--all", "--item-id", "ex-1", "--item-file", item, "--answers-file", answers,
-                                     "--run-dir", str(Path(d) / "runs")])
+            t = Transport({"model": "jev", "answers": plan_answers(comp="no", comp_p=0.45)}, {"model": "jev", "answers": plan_answers()})
+            with live(), stub_client(t):
+                code, out = run_cli(["judge", "--anchors", path, "--gate", "plan", "--all", "--item-id", "ex-1", "--item-file", item])
             run = out["data"]
             by_id = {r["anchor_id"]: r for r in run["results"]}
             self.assertEqual((by_id["ANC-001"]["verdict"], by_id["ANC-001"]["leaning"]), ("underspecified", "not_addressed"))
@@ -1127,16 +1095,16 @@ class LeaningTests(unittest.TestCase):
             self.assertEqual(by_id["ANC-001"]["low_questions"],
                              [{"ask": "first", "role": "compliance", "question_id": "addressed", "choice": "no", "confidence": 0.45}])
             self.assertNotIn("low_questions", by_id["ANC-002"])
-            code, md = run_cli(["report", "--run", run["path"], "--format", "md", "--all"])
+            code, md = run_cli(["report", "--run", run["run_id"], "--format", "md", "--all"])
             self.assertIn("the anchor or the bead may be underspecified. (leaning: not_addressed)", md)
             self.assertIn(">   Low: compliance `addressed` answered no at 0.45.", md)
             self.assertNotIn("(leaning: satisfied)", md)
-            old = make_run(d, "old.json", "plan", "ex-1", "2026-10-09T10:00:00+00:00", {"ANC-001": "underspecified"})  # pre-leaning run files
+            old = make_run("r", "plan", "ex-1", {"ANC-001": "underspecified"})  # no leaning recorded
             code, md = run_cli(["report", "--run", old, "--format", "md"])
             self.assertNotIn("leaning", md)
 
 
-class ConfirmTests(unittest.TestCase):
+class ConfirmTests(JevTestCase):
     """Near the threshold one answer is noise: the identical request is sent again and must agree."""
 
     def test_agreeing_rejudge_confirms(self):
@@ -1153,7 +1121,7 @@ class ConfirmTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             t = Transport({"model": "jev", "answers": plan_answers(comp_p=0.62)}, {"model": "jev", "answers": plan_answers(comp="no", comp_p=0.7)})
             j = Judged(d, t)
-            code, md = run_cli(["report", "--run", j.run["path"], "--format", "md"])
+            code, md = run_cli(["report", "--run", j.run["run_id"], "--format", "md"])
         self.assertEqual((j.code, j.run["summary"]["pass"], j.result["verdict"], j.result["attempts"], j.result["unstable"]), (0, False, "underspecified", 2, True))
         self.assertEqual((j.result["verdict_first"], j.result["verdict_second"]), ("satisfied", "not_addressed"))
         self.assertEqual(j.result["answers"]["addressed"]["choice"], "yes")
@@ -1167,24 +1135,24 @@ class ConfirmTests(unittest.TestCase):
     def test_band_and_switches(self):
         with tempfile.TemporaryDirectory() as d:  # 0.71 is outside the 0.10 band: no re-judge
             t = Transport({"model": "jev", "answers": plan_answers(comp_p=0.71)})
-            j = Judged(d, t)
+            j = Judged(d, t, item_text="Sprint 1 copies the crates.")
         self.assertEqual((j.result["attempts"], len(t.bodies)), (1, 1))
         self.assertNotIn("near_threshold", j.result)
         with tempfile.TemporaryDirectory() as d:  # exactly 0.10 away counts
             t = Transport({"model": "jev", "answers": plan_answers(rel_p=0.7)})
-            j = Judged(d, t)
+            j = Judged(d, t, item_text="Sprint 2 copies the crates.")
         self.assertEqual((j.result["attempts"], j.result["confirmed"]), (2, True))
         with tempfile.TemporaryDirectory() as d:  # --no-confirm
             t = Transport({"model": "jev", "answers": plan_answers(comp_p=0.65)})
-            j = Judged(d, t, extra_args=["--no-confirm"])
+            j = Judged(d, t, item_text="Sprint 3 copies the crates.", extra_args=["--no-confirm"])
         self.assertEqual((j.result["attempts"], j.result["verdict"]), (1, "satisfied"))
         self.assertNotIn("near_threshold", j.result)
         with tempfile.TemporaryDirectory() as d:  # the retired PLAN_ANCHOR_CONFIRM_NEAR=0 has no effect; only --no-confirm turns it off
             t = Transport({"model": "jev", "answers": plan_answers(comp_p=0.65)})
-            j = Judged(d, t, env_values=dict(LIVE_ENV, PLAN_ANCHOR_CONFIRM_NEAR="0"))
+            j = Judged(d, t, item_text="Sprint 4 copies the crates.", env_values=dict(LIVE_ENV, PLAN_ANCHOR_CONFIRM_NEAR="0"))
             self.assertEqual(j.result["attempts"], 2)
             t = Transport({"model": "jev", "answers": plan_answers(comp_p=0.65)})
-            j = Judged(d, t, extra_args=["--confirm-near-threshold"])
+            j = Judged(d, t, item_text="Sprint 5 copies the crates.", extra_args=["--confirm-near-threshold"])
             self.assertEqual(j.result["attempts"], 2)
         self.assertTrue(jj.confirm_enabled(jj.argparse.Namespace()))
         self.assertTrue(jj.confirm_enabled(jj.argparse.Namespace(confirm_near_threshold=True)))
@@ -1213,7 +1181,7 @@ class ConfirmTests(unittest.TestCase):
 
 
 
-class ValidateTests(unittest.TestCase):
+class ValidateTests(JevTestCase):
     def test_problems_are_listed(self):
         rec = record(
             anchor("ANC-1", status="locked"),
@@ -1252,7 +1220,7 @@ class ValidateTests(unittest.TestCase):
             self.assertEqual(out["data"]["path"], path)
 
 
-class DecideTests(unittest.TestCase):
+class DecideTests(JevTestCase):
     def decide(self, answers, roles=PLAN_ROLES, t=0.6):
         return jj.decide(answers, roles, t)
 
@@ -1311,12 +1279,12 @@ class DecideTests(unittest.TestCase):
         self.assertEqual(self.decide(answers)[0], "contradicted")
 
 
-class TypedAnswerChoiceTests(unittest.TestCase):
+class TypedAnswerChoiceTests(JevTestCase):
     def test_choice_reads_typed_fields(self):
         self.assertEqual(jj.answer_choice(answer("yes", p=0.75)), ("yes", 0.75))
 
 
-class WheelErrorMappingTests(unittest.TestCase):
+class WheelErrorMappingTests(JevTestCase):
     def test_typed_categories_map_without_reading_provider_messages(self):
         examples = (("auth", "AUTH.CREDENTIALS"), ("quota", "DECIDR.RATE_LIMITED"),
                     ("busy", "DECIDR.OVERLOADED"), ("network", "DECIDR.NETWORK"),
@@ -1336,7 +1304,7 @@ class WheelErrorMappingTests(unittest.TestCase):
         self.assertEqual((error.attempts, error.retry_after_ms, error.retry_after_ms), (5, 1250, 1250))
 
 
-class OverrideTests(unittest.TestCase):
+class OverrideTests(JevTestCase):
     def test_merge_replaces_by_id_and_roles(self):
         base = ok(jj.load_question_set("plan"))
         merged = ok(jj.merge_overrides(base, {"questions": {"addressed": {"type": "choice", "instructions": "override", "criteria": {}}}}))
@@ -1370,13 +1338,13 @@ class OverrideTests(unittest.TestCase):
             item_path = write(d, "item.txt", "Sprint 2 copies the legacy crates.")
             common = ["judge", "--anchors", anchors_path, "--gate", "plan", "--all", "--item-id", "ex-42", "--item-file", item_path,
                       "--answers-file", fixture_path, "--dry-run"]
-            code, out = run_cli(common + ["--out", str(Path(d) / "r1.json")])
+            code, out = run_cli(common)
             self.assertEqual(out["data"]["requests"][0]["questions"]["addressed"]["instructions"], "from record")
             entry = out["data"]["results"][0]
             self.assertTrue(entry["question_set"]["overridden"])
             self.assertEqual(entry["questions"]["addressed"]["instructions"], "from record")
             override_path = write(d, "overrides.json", {"ANC-001": {"questions": {"addressed": {"type": "choice", "instructions": "from bead", "criteria": {"yes": "", "no": "", "unclear": ""}}}}})
-            code, out2 = run_cli(common + ["--overrides-file", override_path, "--out", str(Path(d) / "r2.json")])
+            code, out2 = run_cli(common + ["--overrides-file", override_path])
             self.assertEqual(out2["data"]["requests"][0]["questions"]["addressed"]["instructions"], "from bead")
             self.assertNotEqual(entry["questions_sha256"], out2["data"]["results"][0]["questions_sha256"])
             self.assertEqual(entry["questions_sha256"], jj.decidr_client.questions_digest(ok(jj.merge_overrides(base, a["question_overrides"]["plan"]))["questions"]))
@@ -1393,20 +1361,20 @@ class OverrideTests(unittest.TestCase):
             self.assertEqual(len(j.result["questions_sha256"]), 64)
 
 
-class JudgeFixtureTests(unittest.TestCase):
+class JudgeFixtureTests(JevTestCase):
     def setUp(self):
+        super().setUp()
         self.d = tempfile.TemporaryDirectory()
         self.anchors = write(self.d.name, "anchors.json", record(anchor(), anchor("REQ-014", source_type="REQ", source_ref="REQ-014", statement="All public CLI commands must support --json output."), anchor("ANC-002", status="proposed")))
         self.item = write(self.d.name, "item.txt", "Sprint 2 copies the legacy runtime crates into crates/runtime.")
-        self.run_dir = str(Path(self.d.name) / "runs")
 
     def tearDown(self):
+        super().tearDown()
         self.d.cleanup()
 
     def judge(self, *extra):
         with env():
-            return run_cli(["judge", "--anchors", self.anchors, "--gate", "plan", "--item-id", "ex-42", "--item-file", self.item,
-                            "--run-dir", self.run_dir, *extra])
+            return run_cli(["judge", "--anchors", self.anchors, "--gate", "plan", "--item-id", "ex-42", "--item-file", self.item, *extra])
 
     def test_fixture_answers_by_id_and_star(self):
         fixture = write(self.d.name, "answers.json", {"ANC-001": plan_answers(comp="no"), "*": plan_answers(rel="no")})
@@ -1421,9 +1389,8 @@ class JudgeFixtureTests(unittest.TestCase):
         self.assertTrue(run["fixture"])
         self.assertEqual(run["model_answered"], "fixture")
         self.assertEqual(run["results"][0]["attempts"], 1)
-        self.assertEqual(run["path"], run["run_path"])
-        self.assertTrue(Path(run["path"]).is_file())
-        self.assertTrue(Path(run["path"]).name.startswith("plan-") and Path(run["path"]).name.endswith("-ex-42.json"))
+        self.assertIsNone(run["run_id"])
+        self.assertEqual(self.rows("SELECT * FROM plan_anchor_runs"), [])  # fixture answers are never recorded
 
     def test_passing_run_exits_zero(self):
         fixture = write(self.d.name, "answers.json", {"*": plan_answers()})
@@ -1440,7 +1407,6 @@ class JudgeFixtureTests(unittest.TestCase):
         # 0.8.3: a cell the fixture cannot answer is a tool failure, exit 2, with the partial run in data
         self.assertEqual((code, out["success"], out["error"]["code"]), (2, False, "FIXTURE.MISSING"))
         self.assertEqual((out["data"]["summary"]["pass"], out["data"]["summary"]["errors"]), (False, ["ANC-001"]))
-        self.assertTrue(Path(out["data"]["run_path"]).is_file())
 
     def test_malformed_fixture_answer_is_response_invalid(self):
         cases = {
@@ -1491,7 +1457,8 @@ class JudgeFixtureTests(unittest.TestCase):
         self.assertEqual(set(run["requests"][0]["questions"]), {"relevant", "addressed", "contradicted"})  # 0.9.0: triage questions follow a failed cell, never the gate request
         self.assertEqual(run["totals"]["requests"], 2)
         self.assertEqual(run["totals"]["bytes"], sum(len(json.dumps(b, allow_nan=False).encode("utf-8")) for b in run["requests"]))
-        self.assertTrue(Path(run["run_path"]).is_file() and Path(run["path"]).parent == Path(self.run_dir))
+        self.assertIsNone(run["run_id"])
+        self.assertEqual(self.rows("SELECT * FROM plan_anchor_runs"), [])
         self.assertIsNone(run["results"][0]["verdict"])
         self.assertEqual(run["results"][0]["attempts"], 0)
 
@@ -1504,21 +1471,8 @@ class JudgeFixtureTests(unittest.TestCase):
         code, out = self.judge("--all", "--answers-file", fixture, "--threshold", "1.5")
         self.assertEqual(out["error"]["code"], "VALIDATION.INPUT")
 
-    def test_run_file_names_are_sanitised_and_never_collide(self):
-        with env():
-            run_a = jj.assemble_run({"gate": "plan", "model": "m", "threshold": 0.6, "dry_run": False, "answers_fixture": None},
-                                    record(), "a.json", {"id": "PR #12/x", "title": "", "text": "t", "source": "s"}, [], [], None)
-        self.assertTrue(run_a["run_id"].endswith("-PR__12_x"))
-        run_dir = Path(self.d.name) / "coll"
-        p1 = jj.write_run(dict(run_a), "", run_dir)
-        run_b = dict(run_a)
-        p2 = jj.write_run(run_b, "", run_dir)
-        self.assertNotEqual(p1, p2)
-        self.assertTrue(run_b["run_id"].endswith("-2") and p2.endswith("-2.json"))
-        self.assertEqual(sorted(x.name for x in run_dir.iterdir() if x.suffix == ".tmp"), [])
 
-
-class FailClosedTests(unittest.TestCase):
+class FailClosedTests(JevTestCase):
     def test_missing_key_and_missing_consent(self):
         with tempfile.TemporaryDirectory() as d:
             transport = Transport(http(401))  # the controlled wheel reports its typed missing-key error
@@ -1572,7 +1526,7 @@ def run_installed(script, argv, cwd, home=None):
         raise AssertionError(f"no JSON envelope: {proc.stdout!r} {proc.stderr!r}")
 
 
-class AgentPreflightTests(unittest.TestCase):
+class AgentPreflightTests(JevTestCase):
     """agent-preflight runs from the installed copy the trust rule selects, as the gate agents run it."""
 
     def install(self, folder, target="claude"):
@@ -1588,7 +1542,7 @@ class AgentPreflightTests(unittest.TestCase):
             evidence = write(root, "reports/sprint.md", "done")
             code, out = run_installed(script, [
                 "agent-preflight", "--workspace-root", str(root), "--script", str(script),
-                "--anchors", "docs/plans/phase-a/anchors.json", "--run-dir", "docs/plans/phase-a/runs",
+                "--anchors", "docs/plans/phase-a/anchors.json",
                 "--evidence", evidence, "--identifier", "proj-s2", "--pr-number", "12",
                 "--correlation-id", "proj-s2:dev",
             ], cwd=root)
@@ -1632,12 +1586,9 @@ class AgentPreflightTests(unittest.TestCase):
             ], cwd=root)
             self.assertEqual((code, out["error"]["code"]), (2, "VALIDATION.PATH"))
             self.assertIn("script could not be resolved", out["error"]["message"])
-            code, out = run_installed(script, [*base, "--run-dir", write(root, "not-a-directory", "x")], cwd=root)
-            self.assertEqual((code, out["error"]["code"]), (2, "VALIDATION.PATH"))
-            self.assertIn("run directory is not a directory", out["error"]["message"])
 
 
-class ScriptTrustRuleTests(unittest.TestCase):
+class ScriptTrustRuleTests(JevTestCase):
     """The nearest per-folder install at or above the working directory is trusted; nothing global is."""
 
     def preflight(self, script, repo, cwd=None, home=None):
@@ -1700,7 +1651,7 @@ class ScriptTrustRuleTests(unittest.TestCase):
             self.assertIn("untrusted plan-anchoring script", out["error"]["message"])
 
 
-class TransportPolicyTests(unittest.TestCase):
+class TransportPolicyTests(JevTestCase):
     def test_rate_limited_twice_then_success(self):
         with tempfile.TemporaryDirectory() as d:
             t = Transport(http(429, retry_after=3.5, attempts=5))
@@ -1753,12 +1704,13 @@ class TransportPolicyTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             t = Transport(http(529, attempts=5))  # one anchor fails; the next is still judged
             j = Judged(d, t, anchors=[anchor(), anchor("ANC-002")])
-            on_disk = json.loads(Path(j.run["run_path"]).read_text(encoding="utf-8"))
         verdicts = {r["anchor_id"]: r["verdict"] for r in j.run["results"]}
         self.assertEqual(verdicts, {"ANC-001": "error", "ANC-002": "satisfied"})
-        # 0.8.3: the command exits 2, and the run file on disk still keeps the answered anchor
+        # 0.8.3: the command exits 2, and the tables still keep the answered anchor
         self.assertEqual((j.code, j.out["error"]["code"], j.out["data"]["failures"][0]["id"]), (2, "DECIDR.OVERLOADED", "ANC-001"))
-        self.assertEqual({r["anchor_id"]: r["verdict"] for r in on_disk["results"]}, verdicts)
+        self.assertEqual(self.rows("SELECT anchor_id, verdict FROM plan_anchor_results WHERE run_id = ? ORDER BY anchor_id", j.run["run_id"]),
+                         [["ANC-001", "error"], ["ANC-002", "satisfied"]])
+        self.assertEqual(self.rows("SELECT status FROM plan_anchor_runs"), [["failed"]])
         self.assertEqual([r["verdict"] for r in j.run["results"]], ["satisfied", "error"])  # severity order: error sorts last
 
     def test_model_answered_is_recorded(self):
@@ -1785,7 +1737,7 @@ impl StepSelector {
 ```"""
 
 
-class PlanSizeTests(unittest.TestCase):
+class PlanSizeTests(JevTestCase):
     def test_long_code_block_is_reduced_to_signatures_with_a_marker(self):
         text, stats = jj.reduce_code("Design:\n\n" + RUST_BLOCK + "\n\nDone.", 8)
         self.assertIn("```rust\npub struct StepSelector {\nimpl StepSelector {\n    pub fn matches(\n        &self,\n        step: &Step,\n    ) -> bool {\n", text)
@@ -1834,8 +1786,9 @@ def bead_json(bid, title, description="", design="", acceptance="", notes="", ki
     return [b]
 
 
-class ShapeTests(unittest.TestCase):
+class ShapeTests(JevTestCase):
     def setUp(self):
+        super().setUp()
         self.d = tempfile.TemporaryDirectory()
         beads = Path(self.d.name) / "beads"
         self.b1 = write(beads, "ex-1.json", bead_json("ex-1", "Sprint 1 runtime crates", description="Copy the crates per ANC-001 and REQ-014.\n\n" + SHARED_PARAGRAPH,
@@ -1847,6 +1800,7 @@ class ShapeTests(unittest.TestCase):
         self.anchors = write(self.d.name, "anchors.json", record(anchor(), anchor("ANC-002", statement="The CLI layer only parses arguments and prints JSON.", quote="keep the CLI thin")))
 
     def tearDown(self):
+        super().tearDown()
         self.d.cleanup()
 
     def test_shape_text_metrics(self):
@@ -1938,14 +1892,16 @@ class ShapeTests(unittest.TestCase):
         self.assertEqual(sorted(p.name for p in Path(self.d.name).iterdir()), ["anchors.json", "bad.json", "beads", "children.json", "empty"])  # writes nothing
 
 
-class CheckFixturesTests(unittest.TestCase):
+class CheckFixturesTests(JevTestCase):
     def setUp(self):
+        super().setUp()
         self.d = tempfile.TemporaryDirectory()
         a = anchor(fixtures={"pass": ["Sprint 2 copies the legacy repo/crates/runtime into crates/runtime."],
                              "fail": ["Sprint 2 implements a new runtime crate from scratch.", "Sprint 2 defers the runtime."]})
         self.anchors = write(self.d.name, "anchors.json", record(a, anchor("ANC-002", status="proposed")))
 
     def tearDown(self):
+        super().tearDown()
         self.d.cleanup()
 
     def check(self, *extra):
@@ -1963,20 +1919,14 @@ class CheckFixturesTests(unittest.TestCase):
         checks = out["data"]["checks"]
         self.assertEqual([(c["anchor_id"], c["kind"], c["index"], c["verdict"], c["expected_ok"]) for c in checks],
                          [("ANC-001", "pass", 1, "satisfied", True), ("ANC-001", "fail", 1, "contradicted", True), ("ANC-001", "fail", 2, "not_addressed", True)])
-        self.assertEqual((out["data"]["mismatches"], out["data"]["pass"], out["data"]["runs"], out["data"]["path"], out["data"]["run_path"]), ([], True, [], None, None))
+        self.assertEqual((out["data"]["mismatches"], out["data"]["pass"], out["data"]["run_id"]), ([], True, None))
 
-    def test_mismatch_exits_zero_with_pass_false_and_runs_go_under_fixtures_dir(self):
+    def test_mismatch_exits_zero_with_pass_false(self):
         fixture = write(self.d.name, "answers.json", {"*": plan_answers()})  # everything satisfied: fail fixtures mismatch
-        run_dir = str(Path(self.d.name) / "runs")
-        code, out = self.check("--all", "--answers-file", fixture, "--run-dir", run_dir)
+        code, out = self.check("--all", "--answers-file", fixture)
         self.assertEqual((code, out["success"], out["data"]["pass"]), (0, True, False))
         self.assertEqual(out["data"]["mismatches"], ["ANC-001:fail:1", "ANC-001:fail:2"])
-        self.assertEqual(out["data"]["path"], str(Path(run_dir) / "fixtures"))
-        self.assertEqual(out["data"]["run_path"], out["data"]["path"])
-        self.assertEqual(len(out["data"]["runs"]), 3)
-        self.assertTrue(all(Path(p).is_file() and Path(p).parent.name == "fixtures" for p in out["data"]["runs"]))
-        self.assertTrue(all("fixture_ANC-001_" in Path(p).name for p in out["data"]["runs"]))
-        self.assertEqual(out["data"]["checks"][0]["run_path"], out["data"]["runs"][0])
+        self.assertEqual(self.rows("SELECT * FROM plan_anchor_runs"), [])  # fixture answers are never recorded
 
     def test_no_fixtures_and_dry_run(self):
         code, out = self.check("--id", "ANC-002", "--dry-run")
@@ -2001,9 +1951,12 @@ class CheckFixturesTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual([c["verdict"] for c in out["data"]["checks"]], ["satisfied", "not_addressed", "contradicted"])
         self.assertEqual(len(t.bodies), 3)
+        self.assertEqual(self.rows("SELECT mode, item_id, verdict FROM plan_anchor_results JOIN runs USING (run_id) WHERE run_id = ? ORDER BY seq", out["data"]["run_id"]),
+                         [["check-fixtures", "fixture:ANC-001:pass:1", "satisfied"], ["check-fixtures", "fixture:ANC-001:fail:1", "not_addressed"],
+                          ["check-fixtures", "fixture:ANC-001:fail:2", "contradicted"]])
 
 
-class RetireUpdateTests(unittest.TestCase):
+class RetireUpdateTests(JevTestCase):
     def test_retire(self):
         with tempfile.TemporaryDirectory() as d:
             path = write(d, "anchors.json", record(anchor(), anchor("ANC-002")))
@@ -2090,7 +2043,7 @@ class RetireUpdateTests(unittest.TestCase):
             self.assertIn("Beads: anchor `ex-10`", md)
 
 
-class ComposeItemTests(unittest.TestCase):
+class ComposeItemTests(JevTestCase):
     SHOW = [{"id": "ex-42", "title": "Sprint 2 runtime", "description": "Copy the legacy crates.", "acceptance_criteria": "- builds\n- tests pass", "notes": ""}]
 
     def test_sections_in_order_and_empty_omitted(self):
@@ -2164,8 +2117,8 @@ class ComposeItemTests(unittest.TestCase):
             self.assertEqual((code, out["error"]["code"]), (2, "INPUT.MALFORMED"))  # children must be an array
 
 
-def make_run(d, name, gate, item, created_at, verdicts, title="", with_quote=True):
-    """A run file; with_quote=False imitates a run written before the quote field existed."""
+def make_run(run_id, gate, item, verdicts, title="", with_quote=True, project="phase-a", repo="github.com/acme/widget", edit=None, chars=10):
+    """Record one finished judge run the way `judge` does; with_quote=False imitates a row without the quote field."""
     results = [{"anchor_id": aid, "source_type": "ANC" if aid.startswith("ANC") else aid[:3], "source_ref": None if aid.startswith("ANC") else aid,
                 "statement": STATEMENT if aid.startswith("ANC") else REQ_STATEMENT,
                 "stated_by": "the user", "stated_at": "2026-10-09", "context": "planning session", "anchor_version": 1,
@@ -2177,25 +2130,25 @@ def make_run(d, name, gate, item, created_at, verdicts, title="", with_quote=Tru
             r["quote"] = QUOTE if r["source_type"] == "ANC" else r["statement"]
         if r["verdict"] == "error":
             r["error"] = {"code": "DECIDR.OVERLOADED", "message": "Jev HTTP 529; response body withheld", "recoverable": True, "suggested_action": "Retry"}
-    failing = [a for a, v in verdicts.items() if v in jj.FAILING]
-    run = {"schema": "plan-anchoring/run/1", "run_id": f"{gate}-{created_at}-{item}", "gate": gate, "created_at": created_at,
-           "anchors_path": "anchors.json", "plan": "phase-a",
-           "item": {"id": item, "title": title, "source": "f", "chars": 10},
-           "model_requested": "jev-latest", "model_answered": "jev-1.13.0", "threshold": 0.6, "dry_run": False, "fixture": False,
-           "results": results, "summary": {"counts": {}, "failing": failing, "errors": [a for a, v in verdicts.items() if v == "error"],
-                                           "pass": not failing and "error" not in verdicts.values()}}
-    return write(d, name, run)
+    if edit:
+        edit(results)
+    ctx = {"gate": gate, "model": "jev-latest", "threshold": 0.6, "dry_run": False, "answers_fixture": None}
+    data = jj.assemble_run(ctx, {"plan": project}, "anchors.json", {"id": item, "title": title, "source": "f", "text": "x" * chars}, results, [], None, run_id)
+    row = jj.anchor_store.RunRecord(run_id, repo, project,
+                                    [jj.result_row(r, ctx, item) for r in results], {k: data[k] for k in jj.RUN_FACTS})
+    core_run(run_id)
+    ok(jj.anchor_store.insert_run(ok(jj.anchor_store.open_tables()), row, "complete"))
+    return run_id
 
 
-class ReportTests(unittest.TestCase):
+class ReportTests(JevTestCase):
     def test_line_format_quotes_the_statement(self):
         with tempfile.TemporaryDirectory() as d:
-            path = make_run(d, "r.json", "plan", "ex-42", "2026-10-09T18:30:00+00:00",
-                            {"ANC-012": "not_addressed", "REQ-014": "contradicted", "ANC-013": "satisfied", "ANC-014": "not_applicable"}, title="Sprint 2 runtime")
+            path = make_run("r", "plan", "ex-42", {"ANC-012": "not_addressed", "REQ-014": "contradicted", "ANC-013": "satisfied", "ANC-014": "not_applicable"}, title="Sprint 2 runtime")
             code, md = run_cli(["report", "--run", path, "--format", "md"])
             self.assertEqual(code, 0)
             self.assertIn("## Anchor gate: plan · ex-42 - Sprint 2 runtime", md)
-            self.assertIn("Run `plan-2026-10-09T18:30:00+00:00-ex-42`, model `jev-1.13.0`, threshold 0.6.", md)
+            self.assertIn("Run `r`, model `jev-latest`, threshold 0.6.", md)
             self.assertIn(f'> **ex-42 · ANC-012 · not addressed** Anchor: {STATEMENT} You said (planning session, Oct 9): "{QUOTE}." This bead does not carry the directive forward.', md)
             # register text: the quote is the statement, so the says-clause is skipped
             self.assertIn(f'> **ex-42 · REQ-014 · contradicted** Anchor: {REQ_STATEMENT} This bead proposes something the anchor rules out.', md)
@@ -2213,11 +2166,9 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(jj.quote_statement(" plain "), '"plain."')
         self.assertEqual((jj.sentence(" plain "), jj.sentence("done!")), ("plain.", "done!"))
         with tempfile.TemporaryDirectory() as d:
-            path = make_run(d, "r.json", "dev", "sprint-2", "2026-10-22T10:15:00+00:00", {"ANC-012": "asserted_only", "ADR-0007": "satisfied", "ANC-020": "error"})
-            run = json.loads(Path(path).read_text())
-            run["results"][1]["statement"] = "The CLI layer only parses arguments and prints JSON."
-            run["results"][1]["quote"] = "The CLI stays thin"
-            Path(path).write_text(json.dumps(run))
+            path = make_run("r", "dev", "sprint-2", {"ANC-012": "asserted_only", "ADR-0007": "satisfied", "ANC-020": "error"},
+                            edit=lambda results: results[1].update(statement="The CLI layer only parses arguments and prints JSON.",
+                                                                   quote="The CLI stays thin"))
             code, md = run_cli(["report", "--run", path, "--format", "md", "--all"])
             self.assertIn(f'> **sprint-2 · ANC-012 · asserted only** Anchor: {STATEMENT} You said (planning session, Oct 9): "{QUOTE}." Compliance is asserted', md)
             self.assertIn(">   Pair with the deterministic check: git log --follow crates/runtime", md)
@@ -2229,78 +2180,67 @@ class ReportTests(unittest.TestCase):
 
     def test_all_passing_message_and_bad_inputs(self):
         with tempfile.TemporaryDirectory() as d:
-            path = make_run(d, "r.json", "plan", "ex-1", "2026-10-09T18:30:00+00:00", {"ANC-001": "satisfied"})
+            path = make_run("r", "plan", "ex-1", {"ANC-001": "satisfied"})
             code, md = run_cli(["report", "--run", path, "--format", "md"])
             self.assertIn("All judged anchors are satisfied or not applicable.", md)
-            code, out = run_cli(["report", "--run", ""])
-            self.assertEqual((code, out["error"]["code"]), (2, "INPUT.MISSING"))
-            code, out = run_cli(["report", "--run", d])
-            self.assertEqual((code, out["error"]["code"]), (2, "INPUT.MISSING"))
-            other = write(d, "other.json", {"schema": "something-else"})
-            code, out = run_cli(["report", "--run", other, "--format", "md"])
-            self.assertEqual((code, out["error"]["code"]), (2, "INPUT.MALFORMED"))
+            for run in ("", d, "no-such-run"):
+                code, out = run_cli(["report", "--run", run, "--format", "md"])
+                self.assertEqual((code, out["error"]["code"]), (2, "RUNS.NONE"))
 
 
-class CoverageTests(unittest.TestCase):
+class CoverageTests(JevTestCase):
     def test_uncovered_latest_wins(self):
         with tempfile.TemporaryDirectory() as d:
-            runs = Path(d) / "runs"
-            make_run(runs, "a1.json", "plan", "ex-1", "2026-10-09T10:00:00+00:00", {"ANC-001": "satisfied", "ANC-002": "not_applicable", "ANC-003": "contradicted"})
-            make_run(runs, "a2.json", "plan", "ex-1", "2026-10-09T11:00:00+00:00", {"ANC-001": "not_addressed", "ANC-002": "not_applicable", "ANC-003": "satisfied"})
-            make_run(runs, "b.json", "plan", "ex-2", "2026-10-09T10:30:00+00:00", {"ANC-001": "satisfied", "ANC-002": "not_applicable", "ANC-003": "contradicted"})
-            make_run(runs, "dev.json", "dev", "ex-2", "2026-10-09T12:00:00+00:00", {"ANC-002": "satisfied"})
-            write(runs, "junk.json", "{not json")
-            write(runs, "other.json", {"schema": "x"})
-            code, out = run_cli(["coverage", "--runs", str(runs), "--gate", "plan"])
+            make_run("a1", "plan", "ex-1", {"ANC-001": "satisfied", "ANC-002": "not_applicable", "ANC-003": "contradicted"})
+            make_run("a2", "plan", "ex-1", {"ANC-001": "not_addressed", "ANC-002": "not_applicable", "ANC-003": "satisfied"})
+            make_run("b", "plan", "ex-2", {"ANC-001": "satisfied", "ANC-002": "not_applicable", "ANC-003": "contradicted"})
+            make_run("dev", "dev", "ex-2", {"ANC-002": "satisfied"})
+            code, out = run_cli(["coverage", "--project", "phase-a", "--gate", "plan"])
             data = out["data"]
             self.assertEqual((code, data["items"], data["runs_considered"]), (0, ["ex-1", "ex-2"], 2))
             self.assertEqual(data["matrix"]["ANC-001"], {"ex-1": "not_addressed", "ex-2": "satisfied"})  # a2 (later) replaced a1
             self.assertEqual(data["uncovered_anchors"], ["ANC-002"])  # not_applicable everywhere is uncovered on purpose
             self.assertEqual(data["contradicted"], {"ANC-003": ["ex-2"]})
-            code, md = run_cli(["coverage", "--runs", str(runs), "--gate", "plan", "--format", "md"])
+            code, md = run_cli(["coverage", "--project", "phase-a", "--gate", "plan", "--format", "md"])
             self.assertIn("| Anchor | ex-1 | ex-2 | Covered |", md)
             self.assertIn("| ANC-001 | not addressed | satisfied | yes |", md)
             self.assertIn("| ANC-002 | not applicable | not applicable | no |", md)
             self.assertIn("Uncovered anchors (no item satisfies them): ANC-002", md)
-            code, out = run_cli(["coverage", "--runs", str(runs)])
+            code, out = run_cli(["coverage", "--project", "phase-a"])
             self.assertEqual(out["data"]["items"], ["dev:ex-2", "plan:ex-1", "plan:ex-2"])  # gates never overwrite each other
             self.assertEqual(out["data"]["matrix"]["ANC-002"]["dev:ex-2"], "satisfied")
             self.assertNotIn("ANC-002", out["data"]["uncovered_anchors"])
-            code, out = run_cli(["coverage", "--runs", str(runs), "--gate", "dev", "--format", "json"])
+            code, out = run_cli(["coverage", "--project", "phase-a", "--gate", "dev", "--format", "json"])
             self.assertEqual(out["data"]["items"], ["ex-2"])
-            code, out = run_cli(["coverage", "--runs", str(Path(d) / "nowhere")])
+            code, out = run_cli(["coverage", "--project", "nowhere"])
             self.assertEqual((code, out["error"]["code"]), (2, "RUNS.NONE"))
 
     def test_rerun_of_some_anchors_keeps_the_others(self):
         """A later run that judged only ANC-001 replaces ANC-001's cell and keeps ANC-002's from the earlier run."""
         with tempfile.TemporaryDirectory() as d:
-            runs = Path(d) / "runs"
-            make_run(runs, "full.json", "plan", "ex-1", "2026-10-09T10:00:00+00:00", {"ANC-001": "not_addressed", "ANC-002": "satisfied"})
-            make_run(runs, "part.json", "plan", "ex-1", "2026-10-09T11:00:00+00:00", {"ANC-001": "satisfied"})
-            code, out = run_cli(["coverage", "--runs", str(runs), "--gate", "plan"])
+            make_run("full", "plan", "ex-1", {"ANC-001": "not_addressed", "ANC-002": "satisfied"})
+            make_run("part", "plan", "ex-1", {"ANC-001": "satisfied"})
+            code, out = run_cli(["coverage", "--project", "phase-a", "--gate", "plan"])
             data = out["data"]
             self.assertEqual(code, 0, out)
             self.assertEqual(data["matrix"], {"ANC-001": {"ex-1": "satisfied"}, "ANC-002": {"ex-1": "satisfied"}})
             self.assertEqual(data["uncovered_anchors"], [])
             self.assertEqual(data["runs_considered"], 1)
-            self.assertEqual(data["carried_from_earlier_run"], {"ANC-002": {"ex-1": "plan-2026-10-09T10:00:00+00:00-ex-1"}})
-            code, md = run_cli(["coverage", "--runs", str(runs), "--gate", "plan", "--format", "md"])
-            self.assertIn("- ANC-002 x ex-1: plan-2026-10-09T10:00:00+00:00-ex-1", md)
+            self.assertEqual(data["carried_from_earlier_run"], {"ANC-002": {"ex-1": "full"}})
+            code, md = run_cli(["coverage", "--project", "phase-a", "--gate", "plan", "--format", "md"])
+            self.assertIn("- ANC-002 x ex-1: full", md)
 
     def test_current_exclusions_apply_with_anchors(self):
         """--anchors applies an exclusion recorded after the run, and lists one removed since for a re-judge."""
         with tempfile.TemporaryDirectory() as d:
-            runs = Path(d) / "runs"
-            run_a = json.loads(Path(make_run(runs, "a.json", "plan", "ex-1", "2026-10-09T10:00:00+00:00",
-                                             {"ANC-001": "not_addressed", "ANC-002": "satisfied"})).read_text())
-            run_a["results"][1].update(verdict="excluded", exclusion={"item": "ex-1", "reason": "Was excluded."})
-            write(runs, "a.json", run_a)
-            make_run(runs, "b.json", "plan", "ex-2", "2026-10-09T10:00:00+00:00", {"ANC-001": "satisfied"})
+            make_run("a", "plan", "ex-1", {"ANC-001": "not_addressed", "ANC-002": "satisfied"}, project="phase-z",
+                     edit=lambda results: results[1].update(verdict="excluded", exclusion={"item": "ex-1", "reason": "Was excluded."}))
+            make_run("b", "plan", "ex-2", {"ANC-001": "satisfied"}, project="phase-z")
             later = anchor("ANC-001", exclude=[{"item": "ex-1", "reason": "Owned by ex-2."}])
             anchors_path = write(d, "anchors.json", record(later, anchor("ANC-002")))
-            code, out = run_cli(["coverage", "--runs", str(runs), "--gate", "plan"])
+            code, out = run_cli(["coverage", "--project", "phase-z", "--gate", "plan"])
             self.assertEqual(out["data"]["matrix"]["ANC-001"]["ex-1"], "not_addressed")  # without --anchors: the run as written
-            code, out = run_cli(["coverage", "--runs", str(runs), "--gate", "plan", "--anchors", anchors_path])
+            code, out = run_cli(["coverage", "--project", "phase-z", "--gate", "plan", "--anchors", anchors_path])
             data = out["data"]
             self.assertEqual(code, 0, out)
             self.assertEqual(data["matrix"]["ANC-001"], {"ex-1": "excluded", "ex-2": "satisfied"})
@@ -2308,39 +2248,84 @@ class CoverageTests(unittest.TestCase):
             self.assertEqual(data["matrix"]["ANC-002"], {})  # exclusion removed from the record: not judged, so not counted
             self.assertEqual(data["exclusion_removed_rejudge"], {"ANC-002": ["ex-1"]})
             self.assertEqual(data["uncovered_anchors"], ["ANC-002"])
-            code, md = run_cli(["coverage", "--runs", str(runs), "--gate", "plan", "--anchors", anchors_path, "--format", "md"])
+            code, md = run_cli(["coverage", "--project", "phase-z", "--gate", "plan", "--anchors", anchors_path, "--format", "md"])
             self.assertIn("- ANC-001 x ex-1: Owned by ex-2.", md)
             self.assertIn("Exclusion removed since the run; re-judge: ANC-002 x ex-1", md)
 
+    def test_exclusions_with_runs_of_several_repositories_need_repo(self):
+        """An anchors file belongs to one repository, so its exclusions never reach another repository's runs."""
+        with tempfile.TemporaryDirectory() as d:
+            make_run("a", "plan", "ex-1", {"ANC-001": "not_addressed"}, project="phase-z")
+            make_run("b", "plan", "ex-1", {"ANC-001": "contradicted"}, project="phase-z", repo="github.com/acme/other")
+            excluding = write(d, "excluding.json", record(anchor("ANC-001", exclude=[{"item": "ex-1", "reason": "Owned by ex-2."}])))
+            plain = write(d, "plain.json", record(anchor("ANC-001")))
+            coverage = ["coverage", "--project", "phase-z", "--gate", "plan", "--anchors"]
+            both = ["--repo", "github.com/acme/widget", "github.com/acme/other"]
+            for case, named in (("exclusions without --repo", []), ("exclusions with several --repo", both)):
+                with self.subTest(case):
+                    code, out = run_cli(coverage + [excluding] + named)
+                    self.assertEqual((code, out["success"], out["error"]["code"]), (2, False, "VALIDATION.INPUT"), out)
+                    self.assertIn("one of the repositories github.com/acme/other, github.com/acme/widget", out["error"]["message"])
+                    self.assertIn("Pass --repo with only", out["error"]["suggested_action"])
+            with self.subTest("exclusions with --repo"):
+                code, out = run_cli(coverage + [excluding, "--repo", "github.com/acme/widget"])
+                self.assertEqual((code, out["data"]["matrix"]), (0, {"ANC-001": {"ex-1": "excluded"}}), out)
+            for case, named in (("no exclusions", []), ("no exclusions with several --repo", both)):
+                with self.subTest(case):
+                    code, out = run_cli(coverage + [plain] + named)
+                    self.assertEqual(code, 0, out)
+                    self.assertEqual(sorted(v for row in out["data"]["matrix"].values() for v in row.values()), ["contradicted", "not_addressed"])
+
+    def test_anchors_without_a_plan_apply_their_exclusions_or_are_refused(self):
+        """Without `plan` the exclusions belong to the one phase read; with several phases they are refused, never ignored."""
+        with tempfile.TemporaryDirectory() as d:
+            make_run("a", "plan", "ex-1", {"ANC-001": "not_addressed"}, project="phase-y")
+            make_run("b", "plan", "ex-1", {"ANC-001": "satisfied"}, project="phase-z")
+            excluding = record(anchor("ANC-001", exclude=[{"item": "ex-1", "reason": "Owned by ex-2."}]))
+            plain = record(anchor("ANC-001"))
+            for doc in (excluding, plain):
+                doc.pop("plan", None)
+            excluding_path, plain_path = write(d, "excluding.json", excluding), write(d, "plain.json", plain)
+
+            with self.subTest("one phase"):
+                code, out = run_cli(["coverage", "--project", "phase-y", "--gate", "plan", "--anchors", excluding_path])
+                self.assertEqual(code, 0, out)
+                self.assertEqual(out["data"]["matrix"], {"ANC-001": {"ex-1": "excluded"}})
+                self.assertEqual(out["data"]["excluded"], {"ANC-001": {"ex-1": "Owned by ex-2."}})
+            several = ["coverage", "--project", "phase-y", "phase-z", "--gate", "plan", "--anchors"]
+            with self.subTest("several phases with exclusions"):
+                code, out = run_cli(several + [excluding_path])
+                self.assertEqual((code, out["success"], out["error"]["code"]), (2, False, "VALIDATION.INPUT"), out)
+                self.assertIn("cannot be matched to one of the phases phase-y, phase-z", out["error"]["message"])
+                self.assertIn("Add `plan`", out["error"]["suggested_action"])
+            with self.subTest("several phases without exclusions"):
+                code, out = run_cli(several + [plain_path])
+                self.assertEqual(code, 0, out)
+                self.assertEqual(sorted(v for row in out["data"]["matrix"].values() for v in row.values()), ["not_addressed", "satisfied"])
+                self.assertEqual(out["data"]["excluded"], {})
+
     def test_exclusion_for_another_item_does_not_apply(self):
         with tempfile.TemporaryDirectory() as d:
-            runs = Path(d) / "runs"
-            make_run(runs, "a.json", "plan", "ex-1", "2026-10-09T10:00:00+00:00", {"ANC-001": "not_addressed"})
+            make_run("a", "plan", "ex-1", {"ANC-001": "not_addressed"}, project="phase-z")
             for item in ("ex-2", "EX-1", " ex-1"):
                 with self.subTest(item=item):
                     anchors_path = write(d, "anchors.json", record(anchor("ANC-001", exclude=[{"item": item, "reason": "r"}])))
-                    code, out = run_cli(["coverage", "--runs", str(runs), "--gate", "plan", "--anchors", anchors_path])
+                    code, out = run_cli(["coverage", "--project", "phase-z", "--gate", "plan", "--anchors", anchors_path])
                     self.assertEqual(out["data"]["matrix"]["ANC-001"]["ex-1"], "not_addressed")
 
     def test_invalid_anchors_record_is_refused(self):
         with tempfile.TemporaryDirectory() as d:
-            runs = Path(d) / "runs"
-            make_run(runs, "a.json", "plan", "ex-1", "2026-10-09T10:00:00+00:00", {"ANC-001": "satisfied"})
-            code, out = run_cli(["coverage", "--runs", str(runs), "--anchors", str(Path(d) / "missing.json")])
+            make_run("a", "plan", "ex-1", {"ANC-001": "satisfied"})
+            code, out = run_cli(["coverage", "--project", "phase-a", "--anchors", str(Path(d) / "missing.json")])
             self.assertNotEqual(code, 0)
             self.assertEqual(out["error"]["code"], "INPUT.MISSING")
 
 
-class DiffTests(unittest.TestCase):
+class DiffTests(JevTestCase):
     def test_regressions_added_removed(self):
         with tempfile.TemporaryDirectory() as d:
-            prev = make_run(d, "p.json", "plan", "ex-1", "2026-10-09T10:00:00+00:00",
-                            {"ANC-001": "satisfied", "ANC-002": "not_addressed", "ANC-003": "satisfied", "ANC-004": "contradicted", "ANC-005": "satisfied"})
-            nxt = make_run(d, "n.json", "plan", "ex-1", "2026-10-09T11:00:00+00:00",
-                           {"ANC-001": "contradicted", "ANC-002": "satisfied", "ANC-003": "error", "ANC-004": "error", "ANC-006": "satisfied"})
-            nxt_data = json.loads(Path(nxt).read_text())
-            nxt_data["item"]["chars"] = 34
-            Path(nxt).write_text(json.dumps(nxt_data))
+            prev = make_run("p", "plan", "ex-1", {"ANC-001": "satisfied", "ANC-002": "not_addressed", "ANC-003": "satisfied", "ANC-004": "contradicted", "ANC-005": "satisfied"})
+            nxt = make_run("n", "plan", "ex-1", {"ANC-001": "contradicted", "ANC-002": "satisfied", "ANC-003": "error", "ANC-004": "error", "ANC-006": "satisfied"}, chars=34)
             code, out = run_cli(["diff", "--prev", prev, "--next", nxt])
             data = out["data"]
             self.assertEqual(code, 0)
@@ -2360,8 +2345,8 @@ class DiffTests(unittest.TestCase):
 
     def test_expected_verdicts_tell_corrections_from_regressions(self):
         with tempfile.TemporaryDirectory() as d:
-            prev = make_run(d, "p.json", "plan", "ex-1", "2026-10-09T10:00:00+00:00", {"ANC-001": "satisfied", "ANC-002": "satisfied", "ANC-003": "not_addressed", "ANC-004": "satisfied"})
-            nxt = make_run(d, "n.json", "plan", "ex-1", "2026-10-09T11:00:00+00:00", {"ANC-001": "not_addressed", "ANC-002": "not_addressed", "ANC-003": "not_addressed", "ANC-004": "satisfied"})
+            prev = make_run("p", "plan", "ex-1", {"ANC-001": "satisfied", "ANC-002": "satisfied", "ANC-003": "not_addressed", "ANC-004": "satisfied"})
+            nxt = make_run("n", "plan", "ex-1", {"ANC-001": "not_addressed", "ANC-002": "not_addressed", "ANC-003": "not_addressed", "ANC-004": "satisfied"})
             expected = write(d, "expected.json", {"ANC-001": "not_addressed", "ANC-002": "satisfied", "ANC-003": "satisfied", "ANC-004": "satisfied", "ANC-009": "not_applicable"})
             code, out = run_cli(["diff", "--prev", prev, "--next", nxt, "--expected", expected])
             self.assertEqual(code, 0, out)
@@ -2381,18 +2366,18 @@ class DiffTests(unittest.TestCase):
 
     def test_mismatched_runs_refused(self):
         with tempfile.TemporaryDirectory() as d:
-            a = make_run(d, "a.json", "plan", "ex-1", "2026-10-09T10:00:00+00:00", {"ANC-001": "satisfied"})
-            b = make_run(d, "b.json", "dev", "ex-1", "2026-10-09T10:00:00+00:00", {"ANC-001": "satisfied"})
-            c = make_run(d, "c.json", "plan", "ex-2", "2026-10-09T10:00:00+00:00", {"ANC-001": "satisfied"})
+            a = make_run("a", "plan", "ex-1", {"ANC-001": "satisfied"})
+            b = make_run("b", "dev", "ex-1", {"ANC-001": "satisfied"})
+            c = make_run("c", "plan", "ex-2", {"ANC-001": "satisfied"})
             code, out = run_cli(["diff", "--prev", a, "--next", b])
             self.assertEqual((code, out["error"]["code"]), (2, "RUNS.MISMATCH"))
             code, out = run_cli(["diff", "--prev", a, "--next", c])
             self.assertEqual((code, out["error"]["code"]), (2, "RUNS.MISMATCH"))
-            code, out = run_cli(["diff", "--prev", a, "--next", str(Path(d) / "missing.json")])
-            self.assertEqual((code, out["error"]["code"]), (2, "INPUT.MISSING"))
+            code, out = run_cli(["diff", "--prev", a, "--next", "no-such-run"])
+            self.assertEqual((code, out["error"]["code"]), (2, "RUNS.NONE"))
 
 
-class ErrorHandlingTests(unittest.TestCase):
+class ErrorHandlingTests(JevTestCase):
     def test_load_json_rejects_non_files(self):
         with tempfile.TemporaryDirectory() as d:
             for bad in ("", d, str(Path(d) / "missing.json")):
@@ -2407,8 +2392,7 @@ class ErrorHandlingTests(unittest.TestCase):
             missing = str(Path(d) / "none.json")
             for argv in (["validate", "--anchors", missing], ["render", "--anchors", missing], ["set-beads", "--anchors", missing, "--id", "x"],
                          ["promote", "--anchors", missing, "--id", "x", "--adr", "A"], ["retire", "--anchors", missing, "--id", "x"],
-                         ["update", "--anchors", missing, "--id", "x", "--scope", "s"], ["report", "--run", missing],
-                         ["diff", "--prev", missing, "--next", missing], ["compose-item", "--show-json", missing],
+                         ["update", "--anchors", missing, "--id", "x", "--scope", "s"], ["compose-item", "--show-json", missing],
                          ["judge", "--anchors", missing, "--gate", "plan", "--all", "--item-id", "x", "--dry-run"],
                          ["check-fixtures", "--anchors", missing, "--gate", "plan", "--all", "--dry-run"]):
                 code, out = run_cli(argv)
@@ -2468,7 +2452,7 @@ if __name__ == "__main__":
     unittest.main()
 
 
-class ComposeHeadingTests(unittest.TestCase):
+class ComposeHeadingTests(JevTestCase):
     def test_internal_headings_are_demoted_so_sections_count_whole_fields(self):
         show = [{"id": "x-1", "title": "x-1: t", "description": "## Goal\n\nbody " * 1 + "\n\n```\n## not a heading\n```\n\n# Deep\n\nmore", "acceptance_criteria": "### Must\n\nok"}]
         text = ok(jj.compose_item_text(show))["text"]

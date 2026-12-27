@@ -4,12 +4,12 @@ Source order: the repository's .sc/plan-anchor/triage/plan-questions.jsonl, else
 The Jev transport is the recording stub from test_jev_judge, so what is sent is asserted on the call log.
 The file name sorts after test_anchor_tracker (see test_jev_judge_exclude for why that matters).
 """
+from jev_test_support import JevTestCase  # noqa: E402
 import json
 from pathlib import Path
 from child_support import run_test_child
 import sys
 import tempfile
-import unittest
 
 from test_jev_judge import (  # noqa: F401 - shared helpers
     Judged, TRIAGE_IDS, Transport, answer, anchor, dev_answers, jj, plan_answers, record, run_cli, write,
@@ -49,7 +49,7 @@ def repo_with_triage(d, *questions):
     return root, path
 
 
-class TriageDefaultTests(unittest.TestCase):
+class TriageDefaultTests(JevTestCase):
     def test_shipped_defaults_are_valid_and_load(self):
         base = jj.load_question_set("plan").value
         merged, sources = jj.load_extra_questions([str(SHIPPED)], base).value
@@ -74,6 +74,7 @@ class TriageDefaultTests(unittest.TestCase):
             j = Judged(d, t)
             self.assertEqual((len(t.bodies), j.result["verdict"]), (1, "satisfied"), j.out)
             self.assertFalse(TRIAGE_IDS & set(j.result["answers"]))
+        self.new_home()
         with tempfile.TemporaryDirectory() as d:
             t = Transport({"model": "jev-1.13.0", "answers": plan_answers(comp="no")}, triage_answers())
             j = Judged(d, t)
@@ -88,6 +89,7 @@ class TriageDefaultTests(unittest.TestCase):
         for base in (plan_answers(), plan_answers(comp="no"), plan_answers(conf="yes"), plan_answers(comp_p=0.5)):
             seen = []
             for extra in ([], ["--no-triage-questions"]):
+                self.new_home()
                 with tempfile.TemporaryDirectory() as d:
                     t = ByQuestions(base)
                     j = Judged(d, t, extra_args=extra)
@@ -139,6 +141,7 @@ class TriageDefaultTests(unittest.TestCase):
     def test_unanswered_triage_questions_never_cost_a_verdict(self):
         for base, expected in ((plan_answers(), "satisfied"), (plan_answers(comp="no"), "not_addressed")):
             with self.subTest(expected=expected), tempfile.TemporaryDirectory() as d:
+                self.new_home()
                 j = Judged(d, Transport({"model": "jev-1.13.0", "answers": base}))
                 self.assertEqual(j.result["verdict"], expected, j.out)
 
@@ -151,11 +154,11 @@ class TriageDefaultTests(unittest.TestCase):
         self.assertIn("extra_questions_sha256", digests["with"])
         self.assertNotIn("extra_questions_sha256", digests["without"])
 
-class TriageReportTests(unittest.TestCase):
+class TriageReportTests(JevTestCase):
     """`report --format md` shows a failed cell's triage answers, the answers triage/rules.json routes on."""
 
     def report(self, j, *extra):
-        code, md = run_cli(["report", "--run", j.run["path"], "--format", "md", *extra])
+        code, md = run_cli(["report", "--run", j.run["run_id"], "--format", "md", *extra])
         self.assertEqual(code, 0, md)
         return md
 
@@ -196,25 +199,21 @@ class TriageReportTests(unittest.TestCase):
             self.assertIn(">   Triage error DECIDR.ERROR:", md)
             self.assertNotIn(">   Triage:", md)
 
-    def test_fixture_triage_answers_are_reported(self):
+    def test_fixture_triage_answers_are_returned(self):
         with tempfile.TemporaryDirectory() as d:
             fx = {"*": {**plan_answers(comp="no"), **{i: answer("yes", 0.8) for i in TRIAGE_IDS}}}
             path = write(d, "fx.json", json.dumps(fx))
             j = Judged(d, Transport(), extra_args=["--answers-file", path])
+            self.assertEqual({i: j.result["answers"][i]["choice"] for i in TRIAGE_IDS}, dict.fromkeys(TRIAGE_IDS, "yes"))
             self.assertEqual(j.result["verdict"], "not_addressed", j.out)
-            self.assertIn("`owns` yes (0.80)", self.report(j))
 
-    def test_a_run_file_without_triage_questions_still_reports(self):
-        """Run files written by 0.9.0 carry triage answers but not which ones they are: no triage line, no error."""
+    def test_a_malformed_fixture_triage_answer_is_refused(self):
         with tempfile.TemporaryDirectory() as d:
-            j = Judged(d, ByQuestions(plan_answers(comp="no")))
-            run = json.loads(Path(j.run["path"]).read_text(encoding="utf-8"))
-            for r in run["results"]:
-                r.pop("triage_questions", None)
-            Path(j.run["path"]).write_text(json.dumps(run), encoding="utf-8")
-            md = self.report(j)
-            self.assertIn("not addressed", md)
-            self.assertNotIn("Triage", md)
+            bad = answer("yes", 0.8)
+            bad["probabilities"]["yes"] = 0.1
+            fx = {"*": {**plan_answers(comp="no"), **{i: answer("yes", 0.8) for i in TRIAGE_IDS}, sorted(TRIAGE_IDS)[0]: bad}}
+            j = Judged(d, Transport(), extra_args=["--answers-file", write(d, "fx.json", json.dumps(fx))])
+            self.assertEqual((j.code, j.out["success"], j.out["error"]["code"]), (2, False, "DECIDR.RESPONSE_INVALID"), j.out)
 
 
 def shipped_questions():
@@ -226,7 +225,7 @@ def squeeze(text):
     return "".join(text.split())
 
 
-class TriageDocumentedBehaviourTests(unittest.TestCase):
+class TriageDocumentedBehaviourTests(JevTestCase):
     """What `judge --help` and triage/README say you can do is what judge does."""
 
     def test_help_states_intent_default_and_how_to_change(self):

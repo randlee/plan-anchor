@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.17.0 — 2026-12-25
+
+- Results live in the sc-decidr session database, not in files. Every live `judge`, `batch`, `bead-batch`, `tournament`, `trace`, `rubric`, `add --rubric`, `dedupe --jev` and `check-fixtures` records its run and verdicts in three append-only tables (`plan_anchor_runs`, `plan_anchor_results`, `plan_anchor_result_sessions`), one database per computer for every repository and phase. The command of a run is the `mode` of the wheel's `runs` row. Jev's answers, the request and the answering model stay in the wheel's session rows and are read through `session_id`. No `anchor-runs/` file, `tournament-<run>.jsonl`, `trace-<UTC>.json` or `results.jsonl` is written, and old files are not read. Dry and fixture runs are not recorded.
+- `report --run`, `diff --prev/--next`, `tournament --results` and `change_report.py --trace` take a run_id. `coverage` takes `--project` (required, one or more phases) and `--repo` (default: every repository with a run in those phases); items are named `<repo>/<phase>/<item>` when more than one is read. With `--anchors`, a file that has exclusions is refused when it has no `plan` and several phases are read, or when `--repo` does not limit the runs to one repository. `change_report.py` refuses an `anchors.json` without `plan` when the folder name is not a phase with runs. `change_report.py` needs `--repo` only when several repositories have runs in a phase of that name.
+- Removed: `judge --out`, `--run-dir` and `--run-name` (all commands), `coverage --runs`, `agent-preflight --run-dir`, `trace --out-dir`, the errors `TRACE.INVALID` and `TOURNAMENT.OUT_EXISTS`, and the gate agents' `run` input and `reused_run` output.
+- Every run row carries the repository and project the wheel stores. The repository is the one `--repository-root` names. The project is the `plan` of `anchors.json`, else the sc-decidr configuration; a live command with neither exits 2 with the wheel's `config.missing_project` before anything is sent.
+- Every `--dry-run` shows the requests on stdout: `batch` and `bead-batch` in the `request` field of each line, `tournament` in `data.requests`, which was a count.
+- `batch` and `bead-batch` print their result lines after every call has finished. While calls finish they show `n of N done` on stderr when it is a terminal; a piped stderr carries only the error envelope, as before. An interrupted command records a canceled run without verdicts and exits 130.
+- `trace --source` reads each repository through Raptor into a temporary folder and records the repository, not the index file. The trace document is saved beside its report as `<name>/sources/trace.json`; `anchor-cleanup-proposer` reads it there.
+- Requires sc-decidr 0.6.3 or newer, below 0.7: 0.6.2 can wait indefinitely for an unanswered keychain prompt. The installer refuses a missing or unsupported wheel and renders `decidr_client.py` from the wheel's own template; the committed client and result schema are gone. Every `jev_judge.py` command needs the wheel and returns `DEPENDENCY.SC_DECIDR` without it; `--help` works without it.
+- Triage answers in an `--answers-file` are checked with their questions; a malformed one is refused with `DECIDR.RESPONSE_INVALID`.
+- `scripts/build-examples.py` replays the recorded answers from a server on 127.0.0.1 through a scratch session database; `pages.yml` installs the wheel for it.
+
 ## 0.16.6 — 2026-12-26
 
 - Pin sc-decidr 0.6.0 and regenerate the shared client.

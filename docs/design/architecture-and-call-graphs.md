@@ -34,7 +34,8 @@ flowchart LR
     Jev[("TypeSafe Jev<br/>POST /v1/systemone")]
     Beads[("$ANCHOR_TRACKER<br/>anchor bead tree, question beads")]
     Plan[("the caller's plan<br/>Markdown, br/bd beads or its own context")]
-    Docs[("docs/plans/phase-#lt;current#gt;/<br/>intent.md, anchors.json, anchors.md, anchor-runs/")]
+    Docs[("docs/plans/phase-#lt;current#gt;/<br/>intent.md, anchors.json, anchors.md")]
+    Runs[("sc-decidr session database<br/>~/.sc-agent, one per computer<br/>plan_anchor_* tables")]
 
     Skill -- "lock / promote / retire" --> Record
     Record --> Docs
@@ -54,7 +55,8 @@ flowchart LR
     Skill -- "tracker plans: show --json" --> Compose
     Judge -- "one request per anchor" --> Jev
     Jev -- "choice, probabilities, confidence" --> Judge
-    Judge --> Gate --> Docs
+    Judge --> Gate --> Runs
+    Runs --> Report
     PlanAgent -- "fenced JSON" --> Skill
     SprintAgent -- "fenced JSON" --> Skill
     Skill --> Report
@@ -66,7 +68,7 @@ Responsibilities:
 | --- | --- | --- |
 | Skill (main session) | Detecting candidates, writing each as one testable statement with the verbatim quote kept, running the rubric and dedupe, locking through the script, spinning off the tuner, creating the bead tree, reading each sprint back from wherever it wrote the plan, deciding what to judge, posting reports, triaging verdicts and oversized beads | Judging text itself, locking a statement that is just the quote, computing coverage or size by hand, splitting a bead to pass |
 | Agents | Canonicalizing repository-local inputs through `agent-preflight`, resolving the tracker, passing the caller's sprint text unchanged (the sprint reviewer appends the evidence account), resolving question overrides from beads, invoking the script once, returning fenced JSON; an independent Opus/Sol tuner derives a frozen oracle from approved intent/anchors and iterates one question per Jev round | Editing beads, the record, the plan or code; posting comments; retrying around the script; tuning to make the plan pass; changing the oracle after seeing Jev; executing an untrusted script path or reading external evidence |
-| Script | IDs, agent path/identifier preflight, lint, rubric and dedupe requests, exclusions, the Jev request, output credential redaction, retries, response validation, gating, run files, coverage, verdict and item-size diffs, shape metrics, report rendering | Calling the tracker or `gh`; parsing or discovering plans; deciding what to judge; shortening plan prose |
+| Script | IDs, agent path/identifier preflight, lint, rubric and dedupe requests, exclusions, the Jev request, output credential redaction, retries, response validation, gating, the run tables, coverage, verdict and item-size diffs, shape metrics, report rendering | Calling the tracker or `gh`; parsing or discovering plans; deciding what to judge; shortening plan prose |
 | Jev | Answering three or four independent typed questions about one anchor and one item | Counting, gating, explaining, seeing more than one item |
 
 ## 2. Planning gate call graph
@@ -95,7 +97,7 @@ flowchart TD
         Q2 --> G
         Q3 --> G
         Qn --> G
-        G --> Run["anchor-runs/plan-&lt;stamp&gt;-ex-42.json"]
+        G --> Run["session database: one run row,<br/>one result row per anchor"]
         Run --> Rep["report --format md"]
         Rep --> Env["fenced JSON envelope<br/>pass, failing[], results[], report_markdown"]
     end
@@ -143,7 +145,7 @@ flowchart TD
     D1 --> G["decide() per anchor<br/>adds asserted_only when evidence is missing"]
     D2 --> G
     Dn --> G
-    G --> Run["anchor-runs/dev-&lt;stamp&gt;-sprint-2.json"]
+    G --> Run["session database: one run row,<br/>one result row per anchor"]
     Run --> Checks["collect deterministic_checks for<br/>satisfied and asserted_only anchors"]
     Run --> Rep["report --format md"]
     Checks --> Env["fenced JSON envelope<br/>results[], deterministic_checks[], report_markdown"]
@@ -192,13 +194,13 @@ sequenceDiagram
             S-->>Ag: abort run, AUTH.CREDENTIALS
         end
         S->>S: within 0.10 of the threshold: send the identical request again; disagreement → underspecified (unstable)
-        S->>S: record answers, attempts, item_chars_sent, questions_sha256
+        S->>S: record session_ids, attempts, item_chars_sent, questions_sha256
     end
 
     S->>S: sort by severity, summary {counts, failing, pass}
-    S->>S: write anchor-runs/<gate>-<stamp>-<item>.json
-    S-->>Ag: exit 0: {success, data: {run_path, results, summary}} (summary.pass true or false)<br/>exit 2: error envelope; on a Jev failure data is the written run plus failures[]; 130 on interrupt
-    Ag->>S: report --run <run_path> --format md
+    S->>S: insert the run, its results and their session_ids in one transaction
+    S-->>Ag: exit 0: {success, data: {run_id, results, summary}} (summary.pass true or false)<br/>exit 2: error envelope; on a Jev failure data is the recorded run plus failures[]; 130 on interrupt
+    Ag->>S: report --run <run_id> --format md
     S-->>Ag: markdown with each failing anchor's statement and verbatim quote
     Ag-->>Ag: return fenced JSON envelope to the skill
 ```
@@ -242,7 +244,7 @@ Before execution, each agent canonicalizes the supplied script path and accepts 
 
 ## 6. What leaves the machine
 
-Live `rubric` (and `add --rubric`), `dedupe --jev`, `check-fixtures`, and `judge` calls contact TypeSafe only with `TYPESAFE_API_KEY` set and `allow_remote_judge: true` in the nearest `.sc/plan-anchor/settings.yaml` (REQ-PA-0065; "committed" is checked only as not git-ignored); `false` or an absent key is `POLICY.REMOTE_JUDGE_DISABLED` and nothing is sent. `TYPESAFE_API_KEY` is the only configuration read from the environment (`USER` only defaults `add --stated-by`; the home directory only ends the install and settings walks). Gate requests carry one anchor's testable statement and scope plus one item's ID, title, composed text, and question set; `rubric` also carries the verbatim quote, and Jev dedupe carries one candidate pair. The whole plan, full diffs, source files, and external evidence are never uploaded. The key travels only as a bearer header; the script recursively redacts the exact key and bearer tokens from every emitted value and never writes them to a run file. `--dry-run` writes exact request bodies and totals without sending; `--answers-file` exercises the pipeline with fixture answers for tests and CI.
+Live `rubric` (and `add --rubric`), `dedupe --jev`, `check-fixtures`, and `judge` calls contact TypeSafe only with `TYPESAFE_API_KEY` set and `allow_remote_judge: true` in the nearest `.sc/plan-anchor/settings.yaml` (REQ-PA-0065; "committed" is checked only as not git-ignored); `false` or an absent key is `POLICY.REMOTE_JUDGE_DISABLED` and nothing is sent. `TYPESAFE_API_KEY` is the only configuration read from the environment (`USER` only defaults `add --stated-by`; the home directory only ends the install and settings walks). Gate requests carry one anchor's testable statement and scope plus one item's ID, title, composed text, and question set; `rubric` also carries the verbatim quote, and Jev dedupe carries one candidate pair. The whole plan, full diffs, source files, and external evidence are never uploaded. The key travels only as a bearer header; the script recursively redacts the exact key and bearer tokens from every emitted value and never writes them to a table. `--dry-run` writes exact request bodies and totals without sending; `--answers-file` exercises the pipeline with fixture answers for tests and CI.
 
 ## 7. Installation
 

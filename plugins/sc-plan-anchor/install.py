@@ -4,6 +4,7 @@
 # dependencies = [
 #   "pyyaml>=5.1",
 #   "sc-compose>=1.10.1",
+#   "sc-decidr>=0.6.3,<0.7",
 # ]
 # ///
 """Install plan-anchor (the plan-anchoring skill and its agents) into a folder, rendered for one tracker.
@@ -17,7 +18,8 @@ The marketplace plugin ships only the ``plan-anchor-installer`` skill; it runs
 this script.
 
 The inline script metadata above lets ``uv run`` supply PyYAML and the
-sc-compose wheel. Python 3.11 or newer is required.
+sc-compose and sc-decidr wheels; the shared decision client is rendered from the
+sc-decidr wheel's own template. Python 3.11 or newer is required.
 
 What it reads:
   - Its package files, under this plugin directory: ``plugin.json`` (the
@@ -138,6 +140,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import hashlib
 import importlib
+from importlib import metadata, resources
 import json
 import os
 from pathlib import Path
@@ -175,7 +178,7 @@ def _load_plain_script(name: str) -> ModuleType:
 
     Its rendering for either tracker is its body, byte for byte (test_install.py renders it
     strictly and compares), so the installer runs the code it installs without needing
-    sc-compose to import. result.py, plan_anchor_paths.py and the shared decidr_client are
+    sc-compose to import. result.py and plan_anchor_paths.py are
     loaded this way; the tracker-specific scripts are rendered for one tracker and never
     imported here.
     """
@@ -192,8 +195,6 @@ def _load_plain_script(name: str) -> ModuleType:
 
 _result = _load_plain_script("result")
 _paths = _load_plain_script("plan_anchor_paths")
-_decidr_client = _load_plain_script("decidr_client")
-sys.modules["decidr_client"] = _decidr_client
 Err, Ok, Result, ToolError, err, utf8_stdio = (_result.Err, _result.Ok, _result.Result, _result.ToolError,
                                                _result.err, _result.utf8_stdio)
 find_lock, find_settings, global_location = _paths.find_lock, _paths.find_settings, _paths.global_location
@@ -209,6 +210,11 @@ REGISTRY = "registry.yaml"   # per-target file installed in the skill directory
 TEMPLATE_NAME_PREFIX = "name: sc-plan-anchor-"
 SC_COMPOSE_FLOOR = (1, 10, 1)
 SC_COMPOSE_SPEC = "sc-compose>=1.10.1"
+SC_DECIDR_SPEC = "sc-decidr>=0.6.3,<0.7"
+SC_DECIDR_FLOOR, SC_DECIDR_CEILING = (tuple(map(int, (value + ".0.0").split(".")[:3]))
+                                     for value in re.findall(r"\d+(?:\.\d+)*", SC_DECIDR_SPEC))
+CLIENT = "scripts/decidr_client.py"   # rendered from the installed sc-decidr wheel's template, never committed here
+CLIENT_NAME = "plan-anchor"
 IGNORED = frozenset({"__pycache__", ".DS_Store"})
 ERROR_EXIT = 2
 NO_DATA_MIGRATION = (
@@ -295,7 +301,8 @@ def load_package(plugin_dir: Path = PLUGIN_DIR) -> Result[Package, ToolError]:
         return err(bad, "install/templates/skills/plan-anchoring/SKILL.md.j2 is missing")
     if REGISTRY in skill:
         return err(bad, f"install/templates/skills/plan-anchoring/{REGISTRY} would shadow the per-target registry")
-    skill.append(REGISTRY)
+    skill += [REGISTRY, CLIENT]
+    rendered.add(CLIENT)
     agents = []
     for path in _tree(agents_src):
         if not is_install_template(path) or path.parent != agents_src:
@@ -328,7 +335,6 @@ def check_sc_compose() -> Result[Any, ToolError]:
     except ImportError as exc:
         return err("DEPENDENCY.SC_COMPOSE", f"the sc-compose wheel is not importable: {exc}", action)
     try:
-        from importlib import metadata
         version = metadata.version("sc-compose")
     except Exception as exc:  # metadata lookups raise several types; any means "unknown"
         return err("DEPENDENCY.SC_COMPOSE", f"the sc-compose wheel version is unknown: {type(exc).__name__}", action)
@@ -340,7 +346,36 @@ def check_sc_compose() -> Result[Any, ToolError]:
     return Ok(module)
 
 
+def check_sc_decidr() -> Result[str, ToolError]:
+    """The installed sc-decidr version, when it is in the supported range and carries the client template."""
+    action = (f"Run with `uv run {Path(__file__).name}` (it installs {SC_DECIDR_SPEC} itself), or "
+              f"python3 -m pip install '{SC_DECIDR_SPEC}'.")
+    try:
+        version = metadata.version("sc-decidr")
+    except metadata.PackageNotFoundError:
+        return err("DEPENDENCY.SC_DECIDR", "the sc-decidr wheel is not installed", action)
+    parts = version_tuple(version)
+    if parts is None or not SC_DECIDR_FLOOR <= parts < SC_DECIDR_CEILING:
+        return err("DEPENDENCY.SC_DECIDR", f"the sc-decidr wheel is {version}; this installer needs {SC_DECIDR_SPEC}",
+                   action, data={"version": version})
+    if not client_template().is_file():
+        return err("DEPENDENCY.SC_DECIDR", f"the sc-decidr {version} wheel has no {client_template().name}", action)
+    return Ok(version)
+
+
 # ---------------------------------------------------------------- rendering
+
+
+def client_template() -> Path:
+    return Path(str(resources.files("sc_agent") / "templates" / "consumer.py.j2"))
+
+
+def template_vars(template: Path, tracker: str, version: str) -> Dict[str, Any]:
+    """The render variables of one template: the wheel's client template has its own set."""
+    if template.name == client_template().name:
+        return {"client_name": CLIENT_NAME, "sitr": False, "tool_version": version,
+                "sc_decidr_version": metadata.version("sc-decidr")}
+    return {"tracker": tracker, "version": version}
 
 
 def render_template(sc_compose: Any, template: Path, tracker: str, version: str) -> Result[str, ToolError]:
@@ -350,7 +385,7 @@ def render_template(sc_compose: Any, template: Path, tracker: str, version: str)
     template = template.resolve()
     request = sc_compose.ComposeRequest.create(
         str(template.parent), sc_compose.ComposeMode.file(str(template)),
-        vars_input={"tracker": tracker, "version": version},
+        vars_input=template_vars(template, tracker, version),
         policy=sc_compose.ComposePolicy.create(strict_undeclared_variables=True))
     rendered = sc_compose.compose_file(request)
     if isinstance(rendered, sc_compose.ScError):
@@ -386,6 +421,8 @@ class Renderer:
     def skill_source(self, rel: str, target: str) -> Path:
         if rel == REGISTRY:
             return self.harness / target / REGISTRY
+        if rel == CLIENT:
+            return client_template()
         return self.skill_src / (f"{rel}.j2" if rel in self.package.rendered else rel)
 
     def skill_file(self, rel: str, tracker: str, target: str) -> Result[bytes, ToolError]:
@@ -491,7 +528,7 @@ REMOTE_JUDGE_LINES = """\
 allow_remote_judge: {value}
 """
 PLAN_DIR_LINES = """\
-# plan_dir: the current phase's plan folder (anchors.json, intent.md, anchor-runs/). Set it again when the phase changes.
+# plan_dir: the current phase's plan folder (anchors.json, intent.md). Set it again when the phase changes.
 plan_dir: {value}
 """
 ID_TOKEN = "{id}"
@@ -1320,6 +1357,9 @@ def install(opts: Options, *, which: Which = shutil.which, run: Runner = subproc
     sc_compose = check_sc_compose()
     if isinstance(sc_compose, Err):
         return sc_compose
+    sc_decidr = check_sc_decidr()
+    if isinstance(sc_decidr, Err):
+        return sc_decidr
     renderer = Renderer(sc_compose.value, package.value, plugin_dir)
     planned = build_plan(root.value, package.value, renderer, choice.value, lock.value, opts.targets, opts.overwrite)
     if isinstance(planned, Err):

@@ -1,6 +1,5 @@
 """Anchor tracker selection: .sc/plan-anchor/settings.yaml, detection, br init, CLI envelope."""
 
-import ast
 import importlib
 import importlib.util
 import json
@@ -868,37 +867,35 @@ class RepositoryContractTests(unittest.TestCase):
                         self.assertIn("    import plan_anchor_settings as pas  # lazy", source)
                     else:
                         self.assertNotIn("import plan_anchor_settings", source)
-        client = ast.parse((SCRIPTS / "decidr_client.py").read_text(encoding="utf-8"))
-        runtime_imports = [node for node in ast.walk(client)
-                           if isinstance(node, ast.Import) and any(alias.name == "sc_agent" for alias in node.names)]
-        calls = [node for node in client.body if isinstance(node, ast.FunctionDef) and node.name == "load_wheel"]
-        self.assertEqual(len(runtime_imports), 1)
-        self.assertEqual(len(calls), 1)
-        self.assertEqual({node for call in calls for node in ast.walk(call) if node in runtime_imports}, set(runtime_imports))
-        for script in SCRIPTS.glob("*.py"):
-            if script.name != "decidr_client.py":
-                tree = ast.parse(script.read_text(encoding="utf-8"))
-                imports = [node for node in ast.walk(tree)
-                           if (isinstance(node, ast.Import) and any(alias.name == "sc_agent" for alias in node.names))
-                           or (isinstance(node, ast.ImportFrom) and node.module == "sc_agent")]
-                self.assertEqual(imports, [])
-        offline = ("import sys\nsys.modules['sc_agent'] = None\n"
-                   f"sys.path.insert(0, {str(SCRIPTS)!r})\nimport decidr_client\n")
-        proc = run_test_child([sys.executable, "-c", offline], capture_output=True, text=True, timeout=60)
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        code = ("import sys\nsys.modules['yaml'] = None\nsys.modules['sc_agent'] = None\n"
+        # jev_judge needs the sc-decidr wheel (install.py checks for it) but not PyYAML; the contracts and the tracker need neither
+        code = ("import sys\nsys.modules['yaml'] = None\n"
                 f"sys.path.insert(0, {str(SCRIPTS)!r})\nimport jev_judge\n"
                 "assert 'plan_anchor_settings' not in sys.modules, 'imported eagerly'\n")
         proc = run_test_child([sys.executable, "-c", code], capture_output=True, text=True)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertNotIn("import yaml", (SCRIPTS / "plan_anchor_settings.py").read_text(encoding="utf-8"))
-        for name in ("jev_judge.py", "anchor_runner_contract.py",
-                     "anchor_tuning_contract.py", "anchor_tracker.py"):
+        for name in ("anchor_runner_contract.py", "anchor_tuning_contract.py", "anchor_tracker.py", "change_report.py"):
             with self.subTest(help=name):
                 code = ("import runpy, sys\nsys.modules['yaml'] = None\nsys.modules['sc_agent'] = None\n"
                         f"sys.argv = ['{name}', '--help']\nrunpy.run_path({str(SCRIPTS / name)!r}, run_name='__main__')\n")
                 proc = run_test_child([sys.executable, "-c", code], capture_output=True, text=True)
                 self.assertEqual(proc.returncode, 0, proc.stderr)
+
+    def test_without_the_wheel_every_jev_judge_help_works_and_a_command_names_the_wheel(self):
+        code = ("import sys\nsys.modules['yaml'] = sys.modules['sc_agent'] = None\n"
+                f"sys.path.insert(0, {str(SCRIPTS)!r})\nimport jev_judge\n"
+                "[commands] = [a.choices for a in jev_judge.build_parser()._actions if isinstance(a.choices, dict)]\n"
+                "for argv in [[], *([name] for name in commands)]:\n"
+                "    try:\n        jev_judge.main([*argv, '--help'])\n        raise AssertionError(argv)\n"
+                "    except SystemExit as done:\n        assert done.code == 0, argv\n"
+                "print('END OF HELP')\nsys.exit(jev_judge.main(sys.argv[1:]))\n")
+        for argv in (["validate", "--anchors", "a.json"], ["no-such-command"]):
+            with self.subTest(argv=argv):
+                proc = run_test_child([sys.executable, "-c", code, *argv], capture_output=True, text=True)
+                help_text, _, envelope = proc.stdout.partition("END OF HELP\n")
+                self.assertEqual((proc.returncode, proc.stderr), (2, ""))
+                self.assertIn("usage: jev_judge.py bead-batch", help_text)
+                self.assertEqual(json.loads(envelope)["error"]["code"], "DEPENDENCY.SC_DECIDR")
 
     def test_ci_installs_pyyaml(self):
         workflow = (ROOT / ".github" / "workflows" / "tests.yml").read_text(encoding="utf-8")

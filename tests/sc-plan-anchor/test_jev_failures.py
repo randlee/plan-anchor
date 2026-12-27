@@ -5,8 +5,8 @@ Every case runs a real process. ``judge``, ``check-fixtures``, ``dedupe --jev``,
 or candidate has no answer, and keep the partial work in ``data``. Live failures
 use a controlled typed ``sc-decidr`` network error with a dummy key in the child
 only and consent recorded in a scratch repository; fixture failures use answers
-files. No wheel, provider, or credential store is accessed. Refusals and no-ops
-exit 0; run files are redacted; every CLI prints a CANCELED envelope and exits
+files. No provider or credential store is accessed. Refusals and no-ops
+exit 0; stored runs are redacted; every CLI prints a CANCELED envelope and exits
 130 on interrupt.
 """
 
@@ -20,26 +20,28 @@ import sys
 import tempfile
 import unittest
 
+from jev_test_support import JevTestCase  # noqa: E402
 from layout_support import PLUGIN, SCRIPTS
-from test_jev_judge import QUOTE, STATEMENT, anchor, plan_answers, record, rubric_answers
+from test_jev_judge import Judged, QUOTE, STATEMENT, Transport, anchor, plan_answers, record, rubric_answers
 
 JJ = SCRIPTS / "jev_judge.py"
 ERROR_KEYS = {"code", "message", "recoverable", "suggested_action"}
 ITEM = "Sprint 2 copies the legacy runtime crates into crates/runtime and deletes the legacy-specific modules.\n"
 DUMMY_KEY = "sk-test-closed-port-0000"  # never a real key: nothing is ever sent with it
 # jev_judge.main with a controlled typed network failure from the wheel seam.
-# argv[1] is the scripts directory, the rest is the command line.
+# argv[1] is this directory, argv[2] the test id, the rest is the command line.
 REFUSED_RUNNER = (
-    "import json, sys\n"
-    "sys.path.insert(0, sys.argv[2])\n"
-    "import sc_decidr_test_double\n"
-    "sys.modules['sc_agent'] = sc_decidr_test_double.as_module()\n"
+    "import sys\n"
     "sys.path.insert(0, sys.argv[1])\n"
-    "import jev_judge\n"
-    "def refused(*args, **kwargs):\n"
-    "    return sc_decidr_test_double.envelope({'sends': 3, 'position': 0, 'error': {'id': 'http.network', 'category': 'network', 'message': 'Connection refused', 'attempts': 3}})\n"
-    "import sc_agent; sc_agent.send = refused\n"
-    "raise SystemExit(jev_judge.main(sys.argv[3:]))\n"
+    "import jev_test_support as support\n"
+    "support.reply = lambda *args, **kwargs: support.wheel_line({'error': {'id': 'http.network', 'category': 'network', 'message': 'Connection refused', 'attempts': 3}})\n"
+    "support.decidr.Run = support.LoopbackRun\n"
+    "support.LOOPBACK.start()\n"
+    "try:\n"
+    "    with support.offline_network.allow_test_loopback(sys.argv[2], support.LOOPBACK.server.server_address[1]):\n"
+    "        raise SystemExit(support.jj.main(sys.argv[3:]))\n"
+    "finally:\n"
+    "    support.LOOPBACK.close()\n"
 )
 # Runs a CLI as __main__ and interrupts it exactly where it reads one input file: the first Path.read_text of
 # argv[2] sends SIGINT to the process itself. kill() to the calling single-threaded process delivers the
@@ -77,8 +79,9 @@ def child_env(**extra):
     return environment
 
 
-class ProcessCase(unittest.TestCase):
+class ProcessCase(JevTestCase):
     def setUp(self):
+        super().setUp()
         td = tempfile.TemporaryDirectory()
         self.addCleanup(td.cleanup)
         self.d = Path(td.name).resolve()
@@ -98,7 +101,7 @@ class ProcessCase(unittest.TestCase):
 
     def run_jj(self, *argv, live=False, env=None):
         if live:
-            cmd = [sys.executable, "-c", REFUSED_RUNNER, str(SCRIPTS), str(Path(__file__).parent), *argv]
+            cmd = [sys.executable, "-c", REFUSED_RUNNER, str(Path(__file__).parent), self.id(), *argv]
             environment = child_env(TYPESAFE_API_KEY=DUMMY_KEY, **(env or {}))
         else:
             cmd = [sys.executable, str(JJ), *argv]
@@ -135,7 +138,7 @@ SIMILAR = "The runtime crates are copied from the legacy repository with the leg
 class JudgeAndCheckFixtures(ProcessCase):
     def judge_argv(self, *extra):
         return ["judge", "--anchors", self.put("anchors.json", record(anchor(), anchor("ANC-002"))), "--gate", "plan", "--all",
-                "--item-id", "ex-42", "--item-file", self.put("item.txt", ITEM), "--run-dir", str(self.d / "runs"), *extra]
+                "--item-id", "ex-42", "--item-file", self.put("item.txt", ITEM), *extra]
 
     @needs_yaml
     def test_judge_with_jev_unreachable_exits_2_and_keeps_the_partial_run(self):
@@ -143,16 +146,14 @@ class JudgeAndCheckFixtures(ProcessCase):
         out = self.failed(*self.judge_argv("--no-confirm"), code="DECIDR.NETWORK", live=True)
         self.assertTrue(out["error"]["recoverable"])
         self.assertEqual(sorted(f["id"] for f in out["data"]["failures"]), ["ANC-001", "ANC-002"])
-        on_disk = json.loads(Path(out["data"]["run_path"]).read_text(encoding="utf-8"))
-        self.assertEqual({r["verdict"] for r in on_disk["results"]}, {"error"})
-        self.assertEqual({r["attempts"] for r in on_disk["results"]}, {3})  # wheel-reported attempts; consumer called once
+        self.assertEqual(self.rows("SELECT verdict, attempts FROM plan_anchor_results WHERE run_id = ?", out["data"]["run_id"]),
+                         [["error", 3], ["error", 3]])  # wheel-reported attempts; consumer called once
 
     def test_judge_with_a_missing_fixture_entry_exits_2_and_keeps_the_answered_cell(self):
         answers = self.put("a.json", {"ANC-001": plan_answers()})
         out = self.failed(*self.judge_argv("--answers-file", answers), code="FIXTURE.MISSING")
         self.assertEqual([f["id"] for f in out["data"]["failures"]], ["ANC-002"])
-        on_disk = json.loads(Path(out["data"]["run_path"]).read_text(encoding="utf-8"))
-        self.assertEqual({r["anchor_id"]: r["verdict"] for r in on_disk["results"]}, {"ANC-001": "satisfied", "ANC-002": "error"})
+        self.assertEqual({r["anchor_id"]: r["verdict"] for r in out["data"]["results"]}, {"ANC-001": "satisfied", "ANC-002": "error"})
 
     def test_judge_with_a_malformed_fixture_answer_exits_2(self):
         bad = plan_answers()
@@ -175,20 +176,19 @@ class JudgeAndCheckFixtures(ProcessCase):
 
     def test_check_fixtures_with_a_missing_fixture_entry_exits_2(self):
         out = self.failed("check-fixtures", "--anchors", self.fixture_anchors(), "--gate", "plan", "--all",
-                          "--answers-file", self.put("a.json", {"other": plan_answers()}), "--run-dir", str(self.d / "runs"),
+                          "--answers-file", self.put("a.json", {"other": plan_answers()}),
                           code="FIXTURE.MISSING")
         self.assertEqual(sorted(f["id"] for f in out["data"]["failures"]), ["ANC-001:fail:1", "ANC-001:pass:1"])
 
     @needs_yaml
     def test_check_fixtures_with_jev_unreachable_exits_2(self):
         self.consent()
-        self.failed("check-fixtures", "--anchors", self.fixture_anchors(), "--gate", "plan", "--all", "--no-confirm",
-                    "--run-dir", str(self.d / "runs"), code="DECIDR.NETWORK", live=True)
+        self.failed("check-fixtures", "--anchors", self.fixture_anchors(), "--gate", "plan", "--all", "--no-confirm", code="DECIDR.NETWORK", live=True)
 
     def test_check_fixtures_with_nothing_judged_is_not_a_pass(self):
         # a structural anchor at the plan gate is deterministic_only: no fixture is sent to Jev, so nothing was tested
         data = self.ran("check-fixtures", "--anchors", self.fixture_anchors(kind="structural"), "--gate", "plan", "--all",
-                        "--answers-file", self.put("a.json", {"*": plan_answers()}), "--run-dir", str(self.d / "runs"))
+                        "--answers-file", self.put("a.json", {"*": plan_answers()}))
         self.assertEqual((data["pass"], data["judged"], data["mismatches"]), (False, 0, []))
         self.assertIn("no fixture was judged", data["note"])
 
@@ -267,29 +267,24 @@ class RefusalsAndNoOps(ProcessCase):
         self.assertEqual(Path(path).read_bytes(), before)
 
 
-class RunFileRedaction(ProcessCase):
-    """The key value and bearer tokens never reach a run file, whatever input carried them."""
+class StoredRunRedaction(JevTestCase):
+    """The key value and bearer tokens never reach plan-anchor's tables, whatever input carried them."""
 
     CANARY = "sk-canary-6f1c2a9e0b"
     BEARER = "tok-canary-77aa"
 
-    def judge(self, *extra):
-        item = self.put("item.txt", f"{ITEM}debug: TYPESAFE_API_KEY={self.CANARY}\nAuthorization: Bearer {self.BEARER}\n")
-        data = self.ran("judge", "--anchors", self.put("anchors.json", record(anchor())), "--gate", "plan", "--all",
-                        "--item-id", "ex-42", "--item-title", f"title {self.CANARY} Bearer {self.BEARER}", "--item-file", item,
-                        "--run-dir", str(self.d / "runs"), *extra, env={"TYPESAFE_API_KEY": self.CANARY})
-        return Path(data["run_path"]).read_text(encoding="utf-8")
-
-    def assert_redacted(self, text, marker):
-        self.assertIn(marker, text)  # the input carrying the canary was recorded ...
-        self.assertNotIn(self.CANARY, text)  # ... without the key
-        self.assertNotIn(self.BEARER, text)
-
-    def test_a_key_in_the_item_title_never_reaches_a_fixture_run_file(self):
-        self.assert_redacted(self.judge("--answers-file", self.put("a.json", {"*": plan_answers()})), '"title": "title ')
-
-    def test_a_key_in_the_item_text_never_reaches_a_dry_run_file(self):
-        self.assert_redacted(self.judge("--dry-run"), "debug: TYPESAFE_API_KEY=")
+    def test_a_key_in_the_item_title_or_an_anchor_never_reaches_the_tables(self):
+        with tempfile.TemporaryDirectory() as d:
+            leaky = anchor(context=f"context {self.CANARY} Bearer {self.BEARER}")
+            j = Judged(d, Transport(), anchors=[leaky], extra_args=["--item-title", f"title {self.CANARY} Bearer {self.BEARER}"],
+                       env_values={"TYPESAFE_API_KEY": self.CANARY})
+        self.assertEqual(j.code, 0, j.out)
+        [[summary]] = self.rows("SELECT summary_json FROM plan_anchor_runs")
+        [[detail]] = self.rows("SELECT detail_json FROM plan_anchor_results")
+        for text, marker in ((summary, "title "), (detail, "context ")):
+            self.assertIn(marker, text)  # the input carrying the canary was recorded ...
+            self.assertNotIn(self.CANARY, text)  # ... without the key
+            self.assertNotIn(self.BEARER, text)
 
 
 def _default_sigint():
@@ -299,7 +294,7 @@ def _default_sigint():
 
 
 @unittest.skipUnless(os.name == "posix", "the runner signals itself with os.kill and the child resets SIGINT (POSIX)")
-class Interrupts(unittest.TestCase):
+class Interrupts(JevTestCase):
     """SIGINT while a command reads its input: the CANCELED envelope on stdout and exit 130, from each CLI.
 
     Each CLI runs under INTERRUPT_RUNNER, which raises SIGINT inside the read of ``input_rel``; nothing is timed.
@@ -331,7 +326,7 @@ class Interrupts(unittest.TestCase):
     def test_jev_judge(self):
         # a dry-run judge is interrupted reading its item: no settings file, no PyYAML, no request is ever built
         self.interrupt([JJ, "judge", "--anchors", "anchors.json", "--gate", "plan", "--all", "--item-id", "ex-42",
-                        "--item-file", "{INPUT}", "--run-dir", "runs", "--dry-run"], "item.txt", git=True,
+                        "--item-file", "{INPUT}", "--dry-run"], "item.txt", git=True,
                        files={"anchors.json": record(anchor())})
 
     def test_anchor_runner_contract(self):

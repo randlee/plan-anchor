@@ -147,8 +147,10 @@ def render_cli(template: Path, tracker: str, out: Path) -> None:
                            "(scripts/install_sc_compose_ci.py) must be available")
     version = json.loads((PLUGIN / "plugin.json").read_text(encoding="utf-8"))["version"]
     out.parent.mkdir(parents=True, exist_ok=True)
-    proc = run_test_child([binary, "render", "--root", str(template.parent), "--strict", "--var", f"tracker={tracker}",
-                           "--var", f"version={version}", "--file", str(template), "--output", str(out)],
+    variables = _scratch_dir() / "vars.json"  # a file keeps the client's false a boolean
+    variables.write_text(json.dumps(installer().template_vars(template, tracker, version)), encoding="utf-8")
+    proc = run_test_child([binary, "render", "--root", str(template.parent), "--strict", "--var-file", str(variables),
+                           "--file", str(template), "--output", str(out)],
                           capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
     if proc.returncode != 0:
         raise RuntimeError(f"sc-compose render {template.name} for {tracker} failed: {proc.stderr[-2000:]}")
@@ -167,7 +169,7 @@ def render_skill_cli(tracker: str, dest: Path) -> None:
         src = HARNESS / "claude" / rel if rel == "registry.yaml" else SKILL_SRC / rel
         out = dest / rel
         if rel in package.value.rendered:
-            src = SKILL_SRC / f"{rel}.j2"
+            src = inst.client_template() if rel == inst.CLIENT else SKILL_SRC / f"{rel}.j2"
             render_cli(src, tracker, out)
         else:
             out.parent.mkdir(parents=True, exist_ok=True)

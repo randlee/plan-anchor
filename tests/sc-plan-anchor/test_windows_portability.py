@@ -13,7 +13,7 @@
    nearest install or settings then ends at the filesystem root, the machine-wide
    global directories are still refused, and no lookup raises.
 
-No test calls Jev; TYPESAFE_API_KEY is removed from every child environment.
+No test calls Jev: ``JevTestCase`` answers on loopback, and TYPESAFE_API_KEY is removed from every child environment.
 """
 
 import contextlib
@@ -29,6 +29,7 @@ import tempfile
 import unittest
 from unittest import mock
 
+from jev_test_support import JevTestCase
 import test_jev_judge as tjj  # also puts scripts/ on sys.path
 import test_remote_judge_setting as trs
 from layout_support import PLUGIN, SCRIPTS
@@ -73,8 +74,9 @@ def child_env(**extra):
     return environment
 
 
-class Scratch(unittest.TestCase):
+class Scratch(JevTestCase):
     def setUp(self):
+        super().setUp()
         td = tempfile.TemporaryDirectory()
         self.addCleanup(td.cleanup)
         self.tmp = Path(td.name).resolve()
@@ -239,14 +241,15 @@ class Utf8OutputTests(Scratch):
         answers.write_text(json.dumps({"*": tjj.plan_answers()}), encoding="utf-8")
         code, out, err = self.run_cp1252([SCRIPTS / "jev_judge.py", "judge", "--anchors", anchors, "--gate", "plan",
                                           "--all", "--item-id", "bd-1", "--item-file", item,
-                                          "--answers-file", answers, "--out", self.tmp / "run.json"])
+                                          "--answers-file", answers])
         self.assertEqual((code, err), (0, ""), out)
         self.assertIs(json.loads(out)["data"]["summary"]["pass"], True)
+        tjj.make_run("r", "plan", "bd-1", {"ANC-001": "satisfied"})
         # The report heading is "## Anchor gate: plan · bd-1" (the line that broke on Windows).
-        code, out, err = self.run_cp1252([SCRIPTS / "jev_judge.py", "report", "--run", self.tmp / "run.json"])
+        code, out, err = self.run_cp1252([SCRIPTS / "jev_judge.py", "report", "--run", "r"])
         self.assertEqual((code, err), (0, ""), out)
         self.assertIn(f"plan {DOT} bd-1", json.loads(out)["data"]["markdown"])
-        code, out, err = self.run_cp1252([SCRIPTS / "jev_judge.py", "report", "--run", self.tmp / "run.json",
+        code, out, err = self.run_cp1252([SCRIPTS / "jev_judge.py", "report", "--run", "r",
                                           "--format", "md"])
         self.assertEqual((code, err), (0, ""), out)
         self.assertTrue(out.startswith(f"## Anchor gate: plan {DOT} bd-1"), out)
