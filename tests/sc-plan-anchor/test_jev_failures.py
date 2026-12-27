@@ -146,7 +146,7 @@ class JudgeAndCheckFixtures(ProcessCase):
         out = self.failed(*self.judge_argv("--no-confirm"), code="DECIDR.NETWORK", live=True)
         self.assertTrue(out["error"]["recoverable"])
         self.assertEqual(sorted(f["id"] for f in out["data"]["failures"]), ["ANC-001", "ANC-002"])
-        self.assertEqual(self.rows("SELECT verdict, attempts FROM plan_anchor_results WHERE run_id = ?", out["data"]["run_id"]),
+        self.assertEqual(self.rows("SELECT verdict, attempts FROM results WHERE run_id = ?", out["data"]["run_id"]),
                          [["error", 3], ["error", 3]])  # wheel-reported attempts; consumer called once
 
     def test_judge_with_a_missing_fixture_entry_exits_2_and_keeps_the_answered_cell(self):
@@ -279,8 +279,8 @@ class StoredRunRedaction(JevTestCase):
             j = Judged(d, Transport(), anchors=[leaky], extra_args=["--item-title", f"title {self.CANARY} Bearer {self.BEARER}"],
                        env_values={"TYPESAFE_API_KEY": self.CANARY})
         self.assertEqual(j.code, 0, j.out)
-        [[summary]] = self.rows("SELECT summary_json FROM plan_anchor_runs")
-        [[detail]] = self.rows("SELECT detail_json FROM plan_anchor_results")
+        [[summary]] = self.rows("SELECT summary_json FROM result_runs")
+        [[detail]] = self.rows("SELECT detail_json FROM results")
         for text, marker in ((summary, "title "), (detail, "context ")):
             self.assertIn(marker, text)  # the input carrying the canary was recorded ...
             self.assertNotIn(self.CANARY, text)  # ... without the key

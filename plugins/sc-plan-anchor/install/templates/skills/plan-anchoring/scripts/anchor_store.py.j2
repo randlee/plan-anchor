@@ -7,66 +7,26 @@ required_variables:
   - tracker
   - version
 ---
-"""Plan-anchor's own tables in the sc-decidr session database (one per computer, every repository and phase).
+"""Common result tables in the sc-decidr session database (one per computer, every repository and phase).
 
 One row per run (its command is the ``mode`` of the wheel's own ``runs`` row), one per verdict, one per request a verdict used. The tables are append-only. Jev's answers,
 the request and the answering model stay in the wheel's session rows and are read through ``session_id``.
-Only live runs are recorded. A run without a ``plan_anchor_runs`` row never finished.
+Only live runs are recorded. A run without a ``result_runs`` row never finished.
 """
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
 import decidr_client
+from sc_agent import judging
 from decidr_client import ClientError
 from result import Err, Ok, Result
-
-SCHEMA_VERSION = "0.1.0"
-CREATE = (
-    """CREATE TABLE plan_anchor_runs (
-  run_id TEXT PRIMARY KEY NOT NULL,
-  repo TEXT NOT NULL,
-  project TEXT NOT NULL,
-  status TEXT NOT NULL CHECK (status IN ('complete', 'failed', 'canceled')),
-  summary_json TEXT NOT NULL
-) STRICT""",
-    """CREATE TABLE plan_anchor_results (
-  run_id TEXT NOT NULL,
-  seq INTEGER NOT NULL,
-  gate TEXT,
-  item_id TEXT NOT NULL,
-  anchor_id TEXT,
-  candidate_id TEXT,
-  repeat INTEGER NOT NULL,
-  questions_sha256 TEXT,
-  question_set_version TEXT,
-  attempts INTEGER,
-  threshold REAL,
-  verdict TEXT,
-  min_confidence REAL,
-  leaning TEXT,
-  error_json TEXT,
-  detail_json TEXT NOT NULL,
-  PRIMARY KEY (run_id, seq)
-) STRICT""",
-    """CREATE TABLE plan_anchor_result_sessions (
-  run_id TEXT NOT NULL,
-  seq INTEGER NOT NULL,
-  ordinal INTEGER NOT NULL,
-  session_id TEXT NOT NULL,
-  role TEXT NOT NULL CHECK (role IN ('first', 'confirm', 'triage')),
-  PRIMARY KEY (run_id, seq, ordinal)
-) STRICT""",
-)
-RESULT_COLUMNS = ("gate", "item_id", "anchor_id", "candidate_id", "repeat", "questions_sha256", "question_set_version",
-                  "attempts", "threshold", "verdict", "min_confidence", "leaning")
 
 
 @dataclass
 class RunRecord:
-    """What one command records, under the wheel's own repository and project names: ``results`` hold RESULT_COLUMNS plus error, detail and sessions [(session_id, role)]."""
+    """What one command records, under the wheel's own repository and project names: ``results`` hold verdict fields plus error, detail and sessions [(session_id, role)]."""
 
     run_id: str
     repo: str
@@ -76,7 +36,7 @@ class RunRecord:
 
 
 def open_tables() -> Result[Any, ClientError]:
-    opened = decidr_client.open_store(SCHEMA_VERSION, CREATE)
+    opened = decidr_client.open_results("plan_anchor_")
     return Ok(opened["value"]) if opened["ok"] else Err(opened["error"])
 
 
@@ -84,58 +44,26 @@ def _checked(answer: dict) -> Result[Any, ClientError]:
     return Ok(answer["value"]) if answer["ok"] else Err(decidr_client.wheel_error(answer["error"]))
 
 
-def _json(value: Any) -> str:
-    return json.dumps(decidr_client.json_answers(value), ensure_ascii=False)
-
-
 def insert_run(store: Any, record: RunRecord, status: str) -> Result[Any, ClientError]:
-    """The run, its verdicts and their sessions in one transaction."""
-    marks = ", ".join("?" * (len(RESULT_COLUMNS) + 4))
-    statements: list = []
-    for seq, row in enumerate(record.results):
-        error = row.get("error")
-        statements.append((
-            f"INSERT INTO plan_anchor_results (run_id, seq, {', '.join(RESULT_COLUMNS)}, error_json, detail_json) "
-            f"VALUES ({marks})",
-            [record.run_id, seq, *(row.get(name) for name in RESULT_COLUMNS),
-             None if error is None else _json(error), _json(row.get("detail") or {})]))
-        statements += [("INSERT INTO plan_anchor_result_sessions VALUES (?, ?, ?, ?, ?)", [record.run_id, seq, n, session_id, role])
-                       for n, (session_id, role) in enumerate(row.get("sessions") or ())]
-    statements.append(("INSERT INTO plan_anchor_runs VALUES (?, ?, ?, ?, ?)",
-                       [record.run_id, record.repo, record.project, status, _json(record.summary)]))
-    return _checked(store.execute_batch(statements))
+    """Write a run and its verdicts in one transaction through the shared store."""
+    results = decidr_client.redact_sensitive(decidr_client.json_answers(record.results))
+    summary = decidr_client.redact_sensitive(decidr_client.json_answers(record.summary))
+    return _checked(judging.insert_run(store, record.run_id, {"repo": record.repo, "project": record.project},
+                                       status, summary, results))
 
 
 def load_runs(store: Any, *, command: str, run_id: Optional[str] = None, repos: tuple = (), projects: tuple = ()) -> Result[list, ClientError]:
-    """Finished runs of ``command``, oldest first: {run_id, repo, project, status, summary, results}.
-
-    A result is its columns plus error, detail and sessions [{session_id, role}].
-    """
-    where, params = ["mode = ?", "status <> 'canceled'"], [command]
-    for column, wanted in (("run_id", () if run_id is None else (run_id,)), ("repo", repos), ("project", projects)):
-        if wanted:
-            where.append(f"{column} IN ({', '.join('?' * len(wanted))})")
-            params += wanted
-    found = _checked(store.query("SELECT run_id, repo, project, status, summary_json FROM plan_anchor_runs p JOIN runs USING (run_id) "
-                                 f"WHERE {' AND '.join(where)} ORDER BY p.rowid", params))
+    """Finished, non-canceled runs of this command, in finish order."""
+    found = _checked(judging.read_runs(store, "plan-anchor", run_id=run_id, mode=command, repos=repos, projects=projects))
     if isinstance(found, Err):
         return found
     runs = []
-    for key, repo, project, status, summary in found.value:
-        rows = _checked(store.query(f"SELECT {', '.join(RESULT_COLUMNS)}, error_json, detail_json FROM plan_anchor_results "
-                                    "WHERE run_id = ? ORDER BY seq", [key]))
-        if isinstance(rows, Err):
-            return rows
-        used = _checked(store.query("SELECT seq, session_id, role FROM plan_anchor_result_sessions "
-                                    "WHERE run_id = ? ORDER BY seq, ordinal", [key]))
-        if isinstance(used, Err):
-            return used
-        results = [dict(zip(RESULT_COLUMNS, row), error=None if row[-2] is None else json.loads(row[-2]),
-                        detail=json.loads(row[-1]), sessions=[]) for row in rows.value]
-        for seq, session_id, role in used.value:
-            results[seq]["sessions"].append({"session_id": session_id, "role": role})
-        runs.append({"run_id": key, "repo": repo, "project": project, "status": status,
-                     "summary": json.loads(summary), "results": results})
+    for run in found.value:
+        if run["status"] is None or run["status"] == "canceled":
+            continue
+        rows = [{key: value for key, value in row.items() if key not in ("run_id", "seq", "questions_id", "path")}
+                for row in run["results"]]
+        runs.append({key: (rows if key == "results" else value) for key, value in run.items() if key != "mode"})
     return Ok(runs)
 
 

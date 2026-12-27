@@ -225,7 +225,7 @@ Status: accepted. Date: 2026-10-11.
 
 ### Context
 
-A planner that tunes its own questions tunes them toward a pass.
+The problem is that the planner that wrote the plan would also tune the questions that judge it, and a planner that tunes its own questions tunes them toward a pass.
 
 ### Decision
 
@@ -235,7 +235,7 @@ INTENT and ANC as its only authority, freezes an oracle before seeing Jev
 answers, judges a candidate pool larger than production in parallel, and
 seals a smaller production set. Its Jev queries go only through
 `jev_judge.py tournament`, which sends each one through sc-agent `send`, so
-every query has a row in the sc-agent session log (ADR-PA-0017); the tuner never
+every answered query has a row in the sc-agent session log (ADR-PA-0017); the tuner never
 calls Jev another way. It tests on temporary plan copies only and never
 edits authoritative sources. It may recommend clarity-only INTENT/ANC changes;
 the user approves each. Disputed review
@@ -257,8 +257,11 @@ A planner that tunes its own questions tunes them toward a pass, so tuning is ha
 
 ### Consequences
 
-Leaf plan review waits for the sealed digest. A planner's "the
-plan is fine, fix the questions" is untrusted context. REQ-PA-0037 to REQ-PA-0042.
+Benefit: the planner that wrote the plan no longer tunes the questions that judge it, so it cannot tune them toward a pass.
+
+Cost: leaf plan review waits for the sealed digest, and tuning sends Jev a candidate pool larger than the production set.
+
+A planner's "the plan is fine, fix the questions" is untrusted context. REQ-PA-0037 to REQ-PA-0042.
 
 ## ADR-PA-0014: The calling agent supplies the plan text; no gate parses plans
 
@@ -319,8 +322,7 @@ to JSON or JSONL files (owner ruling, 2026-11-28).
 
 ### Decision
 
-Plan-anchor's records are rows of its own append-only tables in the sc-decidr
-session database, one database per computer. Besides the anchor text they judged (statement, quote and
+Plan-anchor's records are rows of the common append-only result tables in the sc-decidr session database, one database per computer, identified by plan-anchor's tool name. Besides the anchor text they judged (statement, quote and
 provenance, REQ-PA-0013), they hold only what it derives (verdicts, leaning, rankings) and its own ids (`anchor_id`, `candidate_id`, repeat), and reference
 the `session_id` of each query they used. They never copy the composed request body, Jev's
 answers or `model_answered`. A result row holds the number of attempts of its verdict.

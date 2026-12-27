@@ -51,7 +51,7 @@ class ExtraQuestionTests(JevTestCase):
             self.assertEqual(j.result["answers"]["specific"]["choice"], "no")
             digest = hashlib.sha256(Path(path).read_bytes()).hexdigest()
             self.assertEqual(j.run["extra_questions"], [{"path": path, "sha256": digest, "ids": ["owns", "specific"]}])
-            [[summary]] = self.rows("SELECT summary_json FROM plan_anchor_runs")
+            [[summary]] = self.rows("SELECT summary_json FROM result_runs")
             self.assertEqual(json.loads(summary)["extra_questions"][0]["ids"], ["owns", "specific"])
 
     def test_without_the_flag_the_run_is_unchanged(self):

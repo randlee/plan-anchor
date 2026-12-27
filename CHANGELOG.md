@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.18.0 — 2026-12-27
+
+- Use sc-decidr 0.6.4 shared judging and common result tables. Existing 0.17.1 runs are copied from plan-anchor-specific tables into the common tables when opened; the old tables stay, and older installs do not see new runs.
+- Use the shared client for JSON validation, depth limits and secret redaction. NaN, over-deep JSON and lone surrogates are refused. Malformed exclusion and extra-question lines now report the shared parser’s error text, with line and column details.
+
 ## 0.17.3 — 2026-12-27
 
 - Remove unused script code and consolidate tracker, CLI, and record helpers.

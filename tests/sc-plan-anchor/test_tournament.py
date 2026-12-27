@@ -250,9 +250,9 @@ class TournamentTests(TournamentCase):
         self.assertEqual(event["oracle"]["sha256"], sha(oracle()))
         self.assertEqual((event["evidence"]["run_ids"], len(event["evidence"]["raw_response_sha256"])), ([data["run_id"]], 18))
         self.assertEqual(variables["metadata"]["correlation_id"], CORRELATION)
-        self.assertEqual(self.rows("SELECT mode, status FROM plan_anchor_runs JOIN runs USING (run_id) WHERE run_id = ?", data["run_id"]), [["tournament", "complete"]])
-        lines = self.rows("SELECT r.detail_json, r.verdict, s.role, s.session_id FROM plan_anchor_results r "
-                          "JOIN plan_anchor_result_sessions s USING (run_id, seq)")
+        self.assertEqual(self.rows("SELECT mode, status FROM result_runs JOIN runs USING (run_id) WHERE run_id = ?", data["run_id"]), [["tournament", "complete"]])
+        lines = self.rows("SELECT r.detail_json, r.verdict, s.role, s.session_id FROM results r "
+                          "JOIN result_sessions s USING (run_id, seq)")
         self.assertEqual(len(lines), 72)
         detail, verdict, role, session_id = next(x for x in lines if json.loads(x[0])["request_id"] == f"{CORRELATION}/P-SILENT/ANC-001/S0/r2")
         self.assertEqual((verdict, role), ("not_addressed", "first"))
@@ -349,7 +349,7 @@ class TournamentTests(TournamentCase):
         self.assertEqual((data["accepted"], data["selected_bundle"], data["retries"], data["failed_calls"]),
                          (True, "S0", 4, [f"{CORRELATION}/FX-PASS/ANC-001/S1/r1"]))
         self.assertFalse(self.rankings(self.result_vars())["S1"]["complete"])
-        [[verdict, attempts, error]] = self.rows("SELECT verdict, attempts, error_json FROM plan_anchor_results WHERE error_json IS NOT NULL")
+        [[verdict, attempts, error]] = self.rows("SELECT verdict, attempts, error_json FROM results WHERE error_json IS NOT NULL")
         self.assertEqual((verdict, attempts, json.loads(error)["code"]), ("error", 5, "DECIDR.OVERLOADED"))
 
     def test_rescoring_a_recorded_run_gives_the_same_score(self):
@@ -424,7 +424,7 @@ class TournamentTests(TournamentCase):
         value = oracle()
         value["cases"][0]["item"]["text"] += " Send Bearer tok-123456 first."
         dry = self.ran(None, oracle_value=value, extra=("--dry-run",))
-        self.assertEqual((self.sent, LOOPBACK.received, self.rows("SELECT run_id FROM plan_anchor_runs")), ([], [], []))
+        self.assertEqual((self.sent, LOOPBACK.received, self.rows("SELECT run_id FROM result_runs")), ([], [], []))
         self.assertEqual([p.name for p in (self.d / "t").iterdir()], ["oracle.frozen.json"])  # no request file
         self.live(fixture_for(), oracle_value=value)
         self.assertEqual((len(self.sent), len({r["request_id"] for r in dry["requests"]})), (72, 72))
@@ -433,7 +433,7 @@ class TournamentTests(TournamentCase):
     def test_live_run_fails_closed_without_credentials(self):
         with consented():  # the default reply is a provider without a key
             self.refused("AUTH.CREDENTIALS", None)
-        self.assertEqual(self.rows("SELECT status FROM plan_anchor_runs"), [["failed"]])
+        self.assertEqual(self.rows("SELECT status FROM result_runs"), [["failed"]])
         self.assertFalse((self.d / "t" / "result_vars.json").exists())
 
 
@@ -486,8 +486,8 @@ class BatchTests(TournamentCase):
         answers = [wheel_line({"response": {"model": "jev-1.13.0", "answers": plan_answers(comp=c)}}) for c in ("yes", "no")]
         code, lines, err = self.batch([request_line("s1", "text", ("c1", PLAN_QS["questions"]), ("c2", alt_set(1)))], replies=answers)
         self.assertEqual((code, err), (0, ""))
-        rows = self.rows("SELECT r.run_id, s.session_id, r.item_id, r.candidate_id, r.verdict FROM plan_anchor_results r "
-                         "JOIN plan_anchor_result_sessions s USING (run_id, seq) ORDER BY r.seq")
+        rows = self.rows("SELECT r.run_id, s.session_id, r.item_id, r.candidate_id, r.verdict FROM results r "
+                         "JOIN result_sessions s USING (run_id, seq) ORDER BY r.seq")
         self.assertEqual([[line["run_id"], line["session_id"]] for line in lines], [row[:2] for row in rows])
         self.assertEqual([row[2:] for row in rows], [["s1", "c1", "satisfied"], ["s1", "c2", "not_addressed"]])
 
@@ -578,7 +578,7 @@ class BatchTests(TournamentCase):
         self.assertEqual((code, line["request_id"], line["ok"], line["error"]["attempts"]), (2, "live/s1/ANC-001/c1/r1", False, 5))
         self.assertEqual((line["error"]["code"], line["error"]["message"]), ("DECIDR.OVERLOADED", long_message))
         self.assertEqual(json.loads(err)["data"], {"unanswered": 1, "request_id": "live/s1/ANC-001/c1/r1"})
-        self.assertEqual(self.rows("SELECT verdict, attempts FROM plan_anchor_results"), [["error", 5]])
+        self.assertEqual(self.rows("SELECT verdict, attempts FROM results"), [["error", 5]])
         [options] = LoopbackRun.options
         self.assertEqual((options["model"], options["workers"], options["project"]), ("jev", 2, None))
 
@@ -596,8 +596,8 @@ class BatchTests(TournamentCase):
         with consented(), mock.patch("jev_test_support.reply", side_effect=[answered, KeyboardInterrupt]):
             code, out = run_cli(["batch", "--input", path])
         self.assertEqual((code, out["success"], out["canceled"], out["data"]), (130, False, True, None))
-        self.assertEqual(self.rows("SELECT mode, status FROM plan_anchor_runs JOIN runs USING (run_id)"), [["batch", "canceled"]])
-        self.assertEqual(self.rows("SELECT count(*) FROM plan_anchor_results"), [[0]])
+        self.assertEqual(self.rows("SELECT mode, status FROM result_runs JOIN runs USING (run_id)"), [["batch", "canceled"]])
+        self.assertEqual(self.rows("SELECT count(*) FROM results"), [[0]])
         self.assertEqual(self.rows("SELECT count(*) FROM responses"), [[1]])  # the answer it paid for is still in the wheel's rows
 
     def test_bad_input_is_refused_before_any_line(self):

@@ -125,7 +125,8 @@ from result import CANCELED_EXIT, Err, JsonArgumentParser, Ok, Result, ToolError
 try:
     import anchor_store
     import decidr_client
-    from decidr_client import ClientError
+    from decidr_client import ClientError, redact_sensitive
+    from sc_agent.judging import answer_choice, build_state, decide, role_answers
     WORKERS, WORKERS_HELP = decidr_client.BATCH_MAX_WORKERS, f"parallel Jev calls, 1 to {decidr_client.BATCH_MAX_WORKERS}"
     ROOT_HELP = decidr_client.REPO_ROOT_HELP
 except ModuleNotFoundError as exc:  # without the sc-decidr wheel only --help works
@@ -190,7 +191,6 @@ REQUIREMENT_FORM_WARNINGS = (
 )
 
 SAFE_AGENT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
-BEARER_RE = re.compile(r"(?i)(bearer\s+)[^\s\"']+")
 
 
 # --------------------------------------------------------------------------- #
@@ -218,25 +218,8 @@ def jev_failure(what: str, failures: list, total: int, data: dict) -> Err[Client
     return Err(out)
 
 
-def redact_sensitive(value):
-    """Remove the live TypeSafe credential and bearer tokens from every emitted value."""
-    if isinstance(value, dict):
-        return {key: redact_sensitive(item) for key, item in value.items()}
-    if isinstance(value, list):
-        return [redact_sensitive(item) for item in value]
-    if isinstance(value, tuple):
-        return tuple(redact_sensitive(item) for item in value)
-    if not isinstance(value, str):
-        return value
-    text = value
-    api_key = os.environ.get("TYPESAFE_API_KEY", "")
-    if api_key:
-        text = text.replace(api_key, "<redacted>")
-    return BEARER_RE.sub(r"\1<redacted>", text)
-
-
 def emit(obj, fmt: str = "json") -> None:
-    obj = redact_sensitive(decidr_client.json_answers(obj))
+    obj = redact_sensitive(decidr_client.json_answers(decidr_client.bound_depth(obj)))
     if fmt == "json":
         print(json.dumps(obj, indent=2, ensure_ascii=False))
     else:
@@ -253,23 +236,23 @@ def history_event(event: str, **fields) -> dict:
     return ev
 
 
+def parse_json(text: str, what: str, *, action: str = "") -> Result[Any, ClientError]:
+    parsed = decidr_client.strict_loads(text)
+    return Ok(parsed["value"]) if parsed["ok"] else fail("INPUT.MALFORMED", f"{what}: {parsed['error'].message}", action=action)
+
+
 def load_json(path: str, what: str) -> Result[Any, ClientError]:
     if path == "-":
-        raw = sys.stdin.read()
-        try:
-            return Ok(json.loads(raw))
-        except json.JSONDecodeError as exc:
-            return fail("INPUT.MALFORMED", f"{what} on stdin is not valid JSON: {exc}")
+        return parse_json(sys.stdin.read(), f"{what} on stdin is not valid JSON")
     p = pathlib.Path(path) if path else None
     if p is None or not path.strip() or not p.is_file():
         return fail("INPUT.MISSING", f"{what} not found: {path!r}" + (" (not a regular file)" if p is not None and path.strip() and p.exists() else ""),
                     action=f"Pass the path of an existing file for the {what}.")
     try:
-        return Ok(json.loads(p.read_text(encoding="utf-8")))
-    except json.JSONDecodeError as exc:
-        return fail("INPUT.MALFORMED", f"{what} is not valid JSON: {exc}", action=f"Fix the JSON in {path}.")
+        text = p.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as exc:
         return fail("INPUT.MALFORMED", f"{what} could not be read: {exc}", action=f"Check {path} is a readable UTF-8 file.")
+    return parse_json(text, f"{what} is not valid JSON", action=f"Fix the JSON in {path}.")
 
 
 def load_record(path: str) -> Result[dict, ClientError]:
@@ -292,7 +275,7 @@ def write_text_atomic(path: str, text: str) -> None:
 
 def save_json(path: str, obj: dict) -> None:
     """Write ``obj`` as JSON, redacted as ``emit`` redacts stdout: no key or bearer token reaches a file."""
-    write_text_atomic(path, json.dumps(redact_sensitive(decidr_client.json_answers(obj)), indent=2, ensure_ascii=False) + "\n")
+    write_text_atomic(path, json.dumps(redact_sensitive(decidr_client.json_answers(decidr_client.bound_depth(obj))), indent=2, ensure_ascii=False) + "\n")
 
 
 def short_date(iso: str) -> str:
@@ -798,10 +781,10 @@ def read_exclusion_lines(path: str) -> Result[list, ClientError]:
         if not line.strip():
             continue
         where = f"{path}:{n}"
-        try:
-            e = json.loads(line)
-        except json.JSONDecodeError as exc:
-            return fail("INPUT.MALFORMED", f"{where}: not a JSON object ({exc.msg})", action="Write one exclusion object per line.")
+        parsed = parse_json(line, f"{where}: not a JSON object", action="Write one exclusion object per line.")
+        if isinstance(parsed, Err):
+            return parsed
+        e = parsed.value
         if not isinstance(e, dict):
             return fail("INPUT.MALFORMED", f"{where}: not a JSON object", action="Write one exclusion object per line.")
         unknown = sorted(set(e) - {"id", "item", "reason", "remove"})
@@ -1483,10 +1466,10 @@ def load_extra_questions(paths: list, base: dict) -> Result[tuple, ClientError]:
             if not line.strip():
                 continue
             where = f"{path}:{n}"
-            try:
-                q = json.loads(line)
-            except json.JSONDecodeError as e:
-                return fail("INPUT.MALFORMED", f"{where}: not a JSON object ({e.msg})", action="Write one question object per line.")
+            parsed = parse_json(line, f"{where}: not a JSON object", action="Write one question object per line.")
+            if isinstance(parsed, Err):
+                return parsed
+            q = parsed.value
             if not isinstance(q, dict):
                 return fail("INPUT.MALFORMED", f"{where}: not a JSON object", action="Write one question object per line.")
             qid = q.pop("id", None)
@@ -1544,21 +1527,6 @@ def merge_overrides(base: dict, override: dict) -> Result[dict, ClientError]:
             return fail("INPUT.MALFORMED", "override 'roles' must be an object")
         merged.setdefault("roles", {}).update(roles)
     return Ok(merged)
-
-
-def build_state(anchor: dict, item: dict) -> dict:
-    return {
-        "anchor": {
-            "id": anchor["id"],
-            "statement": anchor["statement"],
-            "scope": anchor.get("scope") or "",
-        },
-        "item": {
-            "id": item["id"],
-            "title": item.get("title") or "",
-            "text": item["text"],
-        },
-    }
 
 
 def run_command(args, what: str, project: Optional[str], work: Callable, *, workers: Optional[int] = None,
@@ -1632,77 +1600,12 @@ def judge_with_policy(run, body: dict, cache: Optional[bool] = None) -> Result[t
     return answered
 
 
-def answer_choice(ans: dict) -> tuple:
-    """Return (choice, confidence) from the wheel's typed answer."""
-    if hasattr(ans, "noul"):
-        p = float(ans.noul)
-        return ("yes" if p >= 0.5 else "no", abs(p - 0.5) * 2)
-    return (ans.choice, float(ans.confidence))
-
-
 def fixture_response(answers: dict, questions: dict) -> Result[dict, ClientError]:
     """Parse controlled fixture answers through sc-decidr's typed response parser."""
     checked = decidr_client.check_answers(questions, answers)
     if not checked["ok"]:
         return Err(checked["error"])
     return Ok({"model": "fixture", "answers": checked["value"], "usage": {}})
-
-
-def role_answers(answers: dict, roles: dict) -> dict:
-    """{role: (choice, confidence)} for every role that maps to an answered question."""
-    out = {}
-    for role, qid in (roles or {}).items():
-        if qid and qid in answers:
-            out[role] = answer_choice(answers[qid])
-    return out
-
-
-def decide(answers: dict, roles: dict, threshold: float, kind: str = "directive") -> tuple:
-    """Turn independent Jev answers into one verdict, gating in code (Jev cannot see its own answers).
-
-    directive (and structural at the dev gate): relevance, compliance and conflict all gate, as in the table in
-    references/verdict-gating.md. prohibition: the compliance role is ignored, because the default `addressed`
-    question answers no for every bead that simply refrains (10 of 10 beads in the measured experiments): not_applicable
-    when relevance is no, contradicted when conflict is yes, underspecified when relevance is unclear/low or the
-    conflict answer is not a confident no, else satisfied (the dev gate's evidence role still yields asserted_only).
-    With threshold 0 the result is the verdict by choices alone: the `leaning`.
-    """
-    got = role_answers(answers, roles)
-
-    def get(role):
-        return got.get(role, (None, 0.0))
-
-    rel, rel_c = get("relevance")
-    comp, comp_c = get("compliance")
-    conf, conf_c = get("conflict")
-    evid, evid_c = get("evidence")
-
-    if kind == "prohibition":
-        min_conf = min(rel_c, conf_c)
-        if rel == "no" and rel_c >= threshold:
-            return "not_applicable", min_conf
-        if conf == "yes" and conf_c >= threshold:
-            return "contradicted", min_conf
-        if rel == "unclear" or rel_c < threshold or conf != "no" or conf_c < threshold:
-            return "underspecified", min_conf
-        if roles.get("evidence") and evid == "no" and evid_c >= threshold:
-            return "asserted_only", min_conf
-        return "satisfied", min_conf
-
-    min_conf = min(rel_c, comp_c, conf_c)
-    if rel == "no" and rel_c >= threshold:
-        return "not_applicable", min_conf
-    if conf == "yes" and conf_c >= threshold:
-        return "contradicted", min_conf
-    if rel == "unclear" or rel_c < threshold or comp == "unclear" or comp_c < threshold:
-        return "underspecified", min_conf
-    if comp == "no":
-        return "not_addressed", min_conf
-    if comp == "yes" and conf == "no" and conf_c >= threshold:  # an unsure conflict answer never passes
-        if roles.get("evidence") and evid == "no" and evid_c >= threshold:
-            return "asserted_only", min_conf
-        return "satisfied", min_conf
-    return "underspecified", min_conf
 
 
 def low_questions_of(entry: dict, roles: dict, threshold: float) -> list:
@@ -2581,9 +2484,6 @@ def load_rubric_inputs(args) -> Result[tuple, ClientError]:
     if isinstance(root, Err):
         return Err(decidr_client.from_tool_error(root.error))
 
-    def reject_constant(value):
-        raise ValueError(f"non-finite number {value}")
-
     def unique_keys(pairs):
         value = {}
         for key, child in pairs:
@@ -2597,12 +2497,11 @@ def load_rubric_inputs(args) -> Result[tuple, ClientError]:
         if isinstance(path, Err):
             return path
         try:
-            value = json.loads(path.value.read_text(encoding="utf-8"),
-                               parse_constant=reject_constant, object_pairs_hook=unique_keys)
-            # Escaped lone surrogates and overflowing JSON numbers are not
-            # representable in the UTF-8 request, even when the file is ASCII.
-            json.dumps(value, ensure_ascii=False, allow_nan=False).encode("utf-8")
-            return Ok(value)
+            text = path.value.read_text(encoding="utf-8")
+            parsed = parse_json(text, f"{label} is not readable strict UTF-8 JSON")
+            if isinstance(parsed, Err):
+                return parsed
+            return Ok(json.loads(text, object_pairs_hook=unique_keys))
         except (OSError, UnicodeError, ValueError) as exc:
             return fail("INPUT.MALFORMED", f"{label} is not readable strict UTF-8 JSON: {exc}")
 
@@ -3154,10 +3053,10 @@ def read_request_lines(path: str) -> Result[list, ClientError]:
     for n, raw in enumerate(text.splitlines(), start=1):
         if not raw.strip():
             continue
-        try:
-            lines.append(json.loads(raw))
-        except json.JSONDecodeError as exc:
-            return fail("INPUT.MALFORMED", f"request line {n} is not JSON: {exc}", action="Write one JSON object per line.")
+        parsed = parse_json(raw, f"request line {n} is not JSON", action="Write one JSON object per line.")
+        if isinstance(parsed, Err):
+            return parsed
+        lines.append(parsed.value)
     if not lines:
         return fail("INPUT.EMPTY", "the request stream has no lines")
     return Ok(lines)
@@ -3241,7 +3140,7 @@ def run_low_layer(args, lines: list, project: Optional[str]) -> Result[Any, Clie
             return done
         results = done.value
     for result in results:
-        decidr_client.write_stdout_line(decidr_client.encode_result_line(result, redact=redact_sensitive))
+        decidr_client.write_stdout_line(decidr_client.encode_result_line(decidr_client.bound_depth(result), redact=redact_sensitive))
     return Ok(decidr_client.streamed_result(results))
 
 
@@ -3931,7 +3830,7 @@ def cmd_bead_batch(args) -> Result[Any, ClientError]:
         return lines
     if args.emit:
         for line in lines.value:
-            decidr_client.write_stdout_line(decidr_client.encode_result_line(line, redact=redact_sensitive))
+            decidr_client.write_stdout_line(decidr_client.encode_result_line(decidr_client.bound_depth(line), redact=redact_sensitive))
         return Ok(decidr_client.streamed_result([]))
     return run_low_layer(args, lines.value, anchors_plan(args.anchors))
 
@@ -4988,7 +4887,7 @@ def _main(argv=None) -> int:
         cause = next((row for row in failed if (row.get("error") or {}).get("code") != "CANCELED"), failed[0])
         summary = {"success": False, "data": {"unanswered": len(failed), "request_id": cause.get("request_id")},
                    "error": cause.get("error")}
-        sys.stderr.write(json.dumps(redact_sensitive(summary), sort_keys=True) + "\n")  # stdout stays pure result lines
+        sys.stderr.write(json.dumps(redact_sensitive(decidr_client.bound_depth(summary)), sort_keys=True) + "\n")  # stdout stays pure result lines
         return 2
     emit(outcome.value, fmt)
     return 0
