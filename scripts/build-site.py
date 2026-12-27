@@ -174,7 +174,7 @@ def build_announcements() -> int:
     if rows:
         entries = "\n".join(
             f'      <li><a href="{html.escape(md.with_suffix(".html").name)}">{html.escape(title)}</a>'
-            + (f' <span class="sub">{when:%B %-d, %Y}</span>' if when else "")
+            + (f' <span class="sub">{when:%B} {when.day}, {when.year}</span>' if when else "")
             + "</li>"
             for when, title, md in rows
         )

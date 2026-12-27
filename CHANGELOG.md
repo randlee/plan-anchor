@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.17.2 — 2026-12-27
+
+- Share settings validation between the installer and the installed script, report errors from every rendering stage, and render announcement dates on Windows.
+
 ## 0.17.1 — 2026-12-26
 
 - Update the installed guide to show how to install sc-decidr 0.6.3 or later, below 0.7, from PyPI.

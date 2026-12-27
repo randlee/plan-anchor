@@ -240,6 +240,23 @@ class RenderingTests(unittest.TestCase):
             self.assertEqual(out.error.code, "RENDER.FAILED")
             self.assertIn("missing", out.error.message)
 
+    def test_render_stops_at_each_sc_error(self):
+        class ScError:
+            message = "injected stage error"
+
+        template = TEMPLATES / "skills" / "plan-anchoring" / "SKILL.md.j2"
+        for stage in range(4):
+            with self.subTest(stage=stage):
+                composer = mock.Mock(ScError=ScError)
+                calls = (composer.ComposeMode.file, composer.ComposePolicy.create,
+                         composer.ComposeRequest.create, composer.compose_file)
+                calls[stage].return_value = ScError()
+                out = inst.render_template(composer, template, "br", VERSION)
+                self.assertIsInstance(out, inst.Err)
+                self.assertEqual(out.error.code, "RENDER.FAILED")
+                self.assertIn("injected stage error", out.error.message)
+                self.assertEqual([call.call_count for call in calls], [int(i <= stage) for i in range(4)])
+
     def test_plugin_ships_only_the_installer_skill_and_no_rendered_tree(self):
         self.assertEqual(sorted(p.name for p in (PLUGIN / "skills").iterdir()), ["plan-anchor-installer"])
         for gone in (".claude", ".codex", ".cursor", "skills/plan-anchoring", "install/manifest.json"):
