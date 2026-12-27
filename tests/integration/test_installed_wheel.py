@@ -73,8 +73,14 @@ def test_judge_records_a_real_run(live, record_property):
     assert run['model_answered'].startswith('jev')
     assert [row['anchor_id'] for row in run['results']] == ['ANC-001']
     assert run['results'][0]['verdict'] != 'error'
+    stored = jj.anchor_store.finished_run(jj.anchor_store.open_tables().value, run['run_id'], 'judge').value
+    assert [(r['anchor_id'], r['verdict'], [s['session_id'] for s in r['sessions']])
+            for r in stored['results']] == [
+                (r['anchor_id'], r['verdict'], [s[0] for s in r['sessions']]) for r in run['results']]
+    assert all(r['sessions'] for r in stored['results'])
     code, report = run_cli(['report', '--run', run['run_id']])
-    assert code == 0 and report['data']['counts'] == run['summary']['counts'], report
+    assert code == 0 and report['data']['run_id'] == run['run_id'], report
+    assert report['data']['pass'] == run['summary']['pass'], report
     record_property('result', 'real recorded judge run; verdict=' + run['results'][0]['verdict'])
 
 
