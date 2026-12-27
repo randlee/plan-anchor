@@ -103,7 +103,7 @@ Settings are your choice: keep `<folder>/.sc/plan-anchor/settings.yaml` to retai
 
 - `python3 -m pip install pyyaml` (into the interpreter the skill runs). Without it `anchor_tracker.py` returns `DEPENDENCY.PYYAML` and exits 2; it never falls back to defaults.
 
-**sc-decidr** (0.6.2 or newer, below 0.7). Version 0.6.2 is available only as a [GitHub prerelease](https://github.com/randlee/sc-agent/releases/tag/prerelease/v0.6.2), not on PyPI. Download the wheel for your platform and verify it against the release `checksums.txt` before installing it. The installer renders `scripts/decidr_client.py` from the wheel it finds, so rerun it after changing the wheel. A PyPI release with this API is required before this change can be merged.
+**sc-decidr** (0.6.3 or newer, below 0.7). Version 0.6.3 is available only as a [GitHub prerelease](https://github.com/randlee/sc-agent/releases/tag/prerelease/v0.6.3), not on PyPI. Download the wheel for your platform and verify it against the release `checksums.txt` before installing it. The installer renders `scripts/decidr_client.py` from the wheel it finds, so rerun it after changing the wheel. A PyPI release with this API is required before this change can be merged.
 
 - Check with `python3 -c 'import sc_agent'`. Without the wheel the installer stops with `DEPENDENCY.SC_DECIDR`, and every `jev_judge.py` command returns that error too, dry runs and `--answers-file` included. Only `--help` works without the wheel.
 {% if tracker != "bd" %}

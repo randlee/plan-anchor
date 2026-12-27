@@ -4,7 +4,7 @@
 # dependencies = [
 #   "pyyaml>=5.1",
 #   "sc-compose>=1.10.1",
-#   "sc-decidr>=0.6.2,<0.7",
+#   "sc-decidr>=0.6.3,<0.7",
 # ]
 # ///
 """Install plan-anchor (the plan-anchoring skill and its agents) into a folder, rendered for one tracker.
@@ -210,7 +210,7 @@ REGISTRY = "registry.yaml"   # per-target file installed in the skill directory
 TEMPLATE_NAME_PREFIX = "name: sc-plan-anchor-"
 SC_COMPOSE_FLOOR = (1, 10, 1)
 SC_COMPOSE_SPEC = "sc-compose>=1.10.1"
-SC_DECIDR_SPEC = "sc-decidr>=0.6.2,<0.7"
+SC_DECIDR_SPEC = "sc-decidr>=0.6.3,<0.7"
 SC_DECIDR_FLOOR, SC_DECIDR_CEILING = (tuple(map(int, (value + ".0.0").split(".")[:3]))
                                      for value in re.findall(r"\d+(?:\.\d+)*", SC_DECIDR_SPEC))
 CLIENT = "scripts/decidr_client.py"   # rendered from the installed sc-decidr wheel's template, never committed here

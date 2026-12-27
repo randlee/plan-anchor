@@ -9,7 +9,7 @@
 - Every `--dry-run` shows the requests on stdout: `batch` and `bead-batch` in the `request` field of each line, `tournament` in `data.requests`, which was a count.
 - `batch` and `bead-batch` print their result lines after every call has finished. While calls finish they show `n of N done` on stderr when it is a terminal; a piped stderr carries only the error envelope, as before. An interrupted command records a canceled run without verdicts and exits 130.
 - `trace --source` reads each repository through Raptor into a temporary folder and records the repository, not the index file. The trace document is saved beside its report as `<name>/sources/trace.json`; `anchor-cleanup-proposer` reads it there.
-- Requires sc-decidr 0.6.2 or newer, below 0.7. The installer refuses a missing or unsupported wheel and renders `decidr_client.py` from the wheel's own template; the committed client and result schema are gone. Every `jev_judge.py` command needs the wheel and returns `DEPENDENCY.SC_DECIDR` without it; `--help` works without it.
+- Requires sc-decidr 0.6.3 or newer, below 0.7: 0.6.2 can wait indefinitely for an unanswered keychain prompt. The installer refuses a missing or unsupported wheel and renders `decidr_client.py` from the wheel's own template; the committed client and result schema are gone. Every `jev_judge.py` command needs the wheel and returns `DEPENDENCY.SC_DECIDR` without it; `--help` works without it.
 - Triage answers in an `--answers-file` are checked with their questions; a malformed one is refused with `DECIDR.RESPONSE_INVALID`.
 - `scripts/build-examples.py` replays the recorded answers from a server on 127.0.0.1 through a scratch session database; `pages.yml` installs the wheel for it.
 
