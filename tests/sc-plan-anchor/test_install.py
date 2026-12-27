@@ -313,7 +313,7 @@ class RenderingTests(unittest.TestCase):
                         self.assertEqual(out.read_text(encoding="utf-8"), self.render(template, tracker))
 
     def test_installer_settings_match_the_installed_settings_script(self):
-        """install.py writes and reads settings with its own dual-tracker copy; the installed script agrees on both."""
+        """The installed settings script and installer agree for both tracker configurations."""
         import yaml
         for tracker in inst.TRACKERS:
             template = TEMPLATES / "skills" / "plan-anchoring" / "scripts" / "plan_anchor_settings.py.j2"

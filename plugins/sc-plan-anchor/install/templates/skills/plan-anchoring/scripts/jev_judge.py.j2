@@ -117,10 +117,11 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from typing import Any, Callable, Mapping, NamedTuple, Optional
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from result import CANCELED_EXIT, Err, Ok, Result, ToolError, canceled_envelope, utf8_stdio  # noqa: E402
+from result import CANCELED_EXIT, Err, JsonArgumentParser, Ok, Result, ToolError, UsageError, canceled_envelope, record_statements, utf8_stdio  # noqa: E402
 try:
     import anchor_store
     import decidr_client
@@ -135,8 +136,6 @@ except ModuleNotFoundError as exc:  # without the sc-decidr wheel only --help wo
 
 DEFAULT_MODEL = "jev"
 DEFAULT_THRESHOLD = 0.6
-DEFAULT_MAX_CODE_LINES = 8  # shape: fenced blocks longer than this count toward chars_after_reduction
-CODE_REDACTION_MARKER = "<redacted: {dropped} of {total} code lines are in the plan but were not sent to Jev>"
 NEAR_THRESHOLD_BAND = 0.10         # a confidence this close to the threshold triggers one confirming re-judge (15/50 identical cells moved > 0.10)
 HERE = pathlib.Path(__file__).resolve().parent
 QUESTIONS_DIR = HERE.parent / "assets" / "questions"
@@ -286,7 +285,7 @@ def load_record(path: str) -> Result[dict, ClientError]:
 def write_text_atomic(path: str, text: str) -> None:
     p = pathlib.Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_name(p.name + ".tmp")
+    tmp = p.with_name(f"{p.name}.{uuid.uuid4().hex}.tmp")
     tmp.write_text(text, encoding="utf-8")
     tmp.replace(p)
 
@@ -515,26 +514,25 @@ def jaccard(a: set, b: set) -> float:
     return len(a & b) / len(a | b)
 
 
-def best_similarity(statement_a: str, quote_a: str, statement_b: str, quote_b: str) -> tuple:
+def best_similarity(statement_a: str, statement_b: str) -> float:
     """Token Jaccard over testable statements only.
 
     Quotes are immutable provenance, not constraints. One multi-directive quote
     may legitimately produce several distinct atomic anchors, so quote overlap
     must never make those anchors duplicates.
     """
-    del quote_a, quote_b
-    return (jaccard(tokens(statement_a), tokens(statement_b)), "statement", "statement")
+    return jaccard(tokens(statement_a), tokens(statement_b))
 
 
-def similar_anchors(anchors: list, statement: str, quote: str, floor: float = SIMILAR_REPORT_FLOOR) -> list:
-    """Existing proposed/locked/promoted anchors whose statement or quote is similar to the new text, best first."""
+def similar_anchors(anchors: list, statement: str, floor: float = SIMILAR_REPORT_FLOOR) -> list:
+    """Existing proposed/locked/promoted anchors with similar statements, best first."""
     found = []
     for a in anchors:
         if not isinstance(a, dict) or a.get("status") not in ("proposed", "locked", "promoted"):
             continue
-        score, new_field, old_field = best_similarity(statement, quote, a.get("statement") or "", anchor_quote(a))
+        score = best_similarity(statement, a.get("statement") or "")
         if score >= floor:
-            found.append({"id": a.get("id"), "jaccard": round(score, 3), "field": f"{new_field}/{old_field}"})
+            found.append({"id": a.get("id"), "jaccard": round(score, 3), "field": "statement/statement"})
     found.sort(key=lambda s: (-s["jaccard"], str(s["id"])))
     return found
 
@@ -625,7 +623,7 @@ def cmd_add(args) -> Result[dict, ClientError]:
             return refusal(linted.error, "added", path=args.anchors, lint={"warnings": lint_statement(statement, quote, args.source_type)})
         return linted
     warnings = linted.value
-    similar = similar_anchors(anchors, statement, quote)
+    similar = similar_anchors(anchors, statement)
     candidates = [s for s in similar if s["jaccard"] >= DUPLICATE_JACCARD]
     if candidates and not args.allow_similar:
         names = ", ".join(f"{s['id']} (jaccard {s['jaccard']}, {s['field']})" for s in candidates)
@@ -1201,20 +1199,6 @@ def cmd_compose_item(args) -> Result[dict, ClientError]:
 # plan size and shape (plan gate reduction; the `shape` subcommand)
 # --------------------------------------------------------------------------- #
 FENCE_RE = re.compile(r"^(\s*)(`{3,}|~{3,})")
-SIGNATURE_RES = tuple(re.compile(p) for p in (
-    r"^\s*(pub(\([^)]*\))?\s+)?((async|const|unsafe|default|extern(\s+\"[^\"]*\")?)\s+)*fn\s+\w+",   # Rust fn
-    r"^\s*(pub(\([^)]*\))?\s+)?(struct|enum|union|trait|type|mod)\s+\w+",                       # Rust items
-    r"^\s*(unsafe\s+)?impl\b",
-    r"^\s*(pub(\([^)]*\))?\s+)?(const|static)\s+(mut\s+)?[A-Z_][A-Z0-9_]*\s*:",
-    r"^\s*macro_rules!\s*\w+",
-    r"^\s*(async\s+)?def\s+\w+\s*\(",                                                           # Python
-    r"^\s*class\s+\w+",
-    r"^\s*(export\s+)?(default\s+)?(async\s+)?function\b",                                      # JS / TS
-    r"^\s*(export\s+)?(interface|type)\s+\w+",
-    r"^\s*(function\s+)?[\w-]+\s*\(\)\s*\{",                                                    # shell
-    r"^\s*\[\[?[^\]=]+\]\]?\s*$",                                                                  # TOML / INI table
-    r"^[@\w][\w-]*(\s+[^:=]*)?:(\s|$)(?!=)",                                                      # just recipe header
-))
 BULLET_RE = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+\S")
 TABLE_ROW_RE = re.compile(r"^\s*\|.*\|\s*$")
 TABLE_RULE_RE = re.compile(r"^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$")
@@ -1225,65 +1209,6 @@ REFERENCE_RES = {
     "anc": re.compile(r"\bANC-\d{3,}\b"),
 }
 DUPLICATE_PARAGRAPH_MIN_CHARS = 120
-
-
-def signature_lines(body: list) -> list:
-    """Declaration lines of a code block; a signature whose parentheses are still open continues onto following lines."""
-    keep, i = [], 0
-    while i < len(body):
-        line = body[i]
-        if any(r.match(line) for r in SIGNATURE_RES):
-            keep.append(line)
-            depth = line.count("(") - line.count(")")
-            while depth > 0 and i + 1 < len(body) and len(keep) < len(body):
-                i += 1
-                keep.append(body[i])
-                depth += body[i].count("(") - body[i].count(")")
-        i += 1
-    return keep
-
-
-def fenced_blocks(lines: list):
-    """Yield (open, close, indent, fence) line indexes for each fenced code block in order; close == len(lines) when unterminated."""
-    i = 0
-    while i < len(lines):
-        m = FENCE_RE.match(lines[i])
-        if not m:
-            i += 1
-            continue
-        indent, fence = m.group(1), m.group(2)
-        j = i + 1
-        while j < len(lines) and not (lines[j].strip().startswith(fence[0] * len(fence)) and not lines[j].strip().strip(fence[0])):
-            j += 1
-        yield i, j, indent, fence
-        i = j + 1
-
-
-def reduce_code(text: str, max_lines: int) -> tuple:
-    """Replace each fenced code block longer than max_lines with its signature lines and a redaction marker.
-
-    Returns (text, stats).
-    """
-    lines = text.split("\n")
-    out, stats, prev = [], {"blocks": 0, "lines": 0}, 0
-    for i, j, indent, fence in fenced_blocks(lines):
-        out.extend(lines[prev:i])
-        body = lines[i + 1:j]
-        if len(body) <= max_lines:
-            out.extend(lines[i:j + 1])
-        else:
-            sigs = signature_lines(body)
-            dropped = len(body) - len(sigs)
-            out.append(lines[i])
-            out.extend(sigs)
-            if dropped > 0:
-                out.append(indent + CODE_REDACTION_MARKER.format(dropped=dropped, total=len(body)))
-            out.append(lines[j] if j < len(lines) else indent + fence)
-            stats["blocks"] += 1
-            stats["lines"] += dropped
-        prev = j + 1
-    out.extend(lines[prev:])
-    return "\n".join(out), stats
 
 
 def section_key(heading: str) -> str:
@@ -1319,7 +1244,7 @@ def size_breakdown(text: str) -> dict:
     return {"sections": sections, "code_chars": code, "prose_chars": len(text) - code}
 
 
-def shape_text(text: str, max_code_lines: int = DEFAULT_MAX_CODE_LINES) -> dict:
+def shape_text(text: str) -> dict:
     """Facts about one composed item text, on top of size_breakdown:
     chars per section, code versus prose (chars and lines), fenced blocks, bullets, table rows, references, and the prose
     paragraphs (for cross-bead repetition). Facts for a judgement, never a verdict."""
@@ -1352,10 +1277,9 @@ def shape_text(text: str, max_code_lines: int = DEFAULT_MAX_CODE_LINES) -> dict:
             table_rows += 1
         buf.append(line.strip())
     flush()
-    reduced, code_reduced = reduce_code(text, max_code_lines)
     refs = find_references(text)
     return {
-        "chars": len(text), "chars_after_reduction": len(reduced), "code_reduced": code_reduced,
+        "chars": len(text),
         "sections": {section_key(k): v for k, v in size["sections"].items()},
         "code_chars": size["code_chars"], "prose_chars": size["prose_chars"],
         "code_lines": code_lines, "prose_lines": prose_lines, "fenced_blocks": blocks,
@@ -1393,12 +1317,12 @@ def is_sprint_bead(show: dict, item_id: str, title: str) -> bool:
             or re.search(r"\bsprint\b", title, re.IGNORECASE) is not None)
 
 
-def bead_shape(show: dict, max_code_lines: int) -> Result[dict, ClientError]:
+def bead_shape(show: dict) -> Result[dict, ClientError]:
     built = compose_item_text(show)
     if isinstance(built, Err):
         return built
     composed = built.value
-    shape = shape_text(composed["text"], max_code_lines)
+    shape = shape_text(composed["text"])
     kind = str(show.get("issue_type") or show.get("type") or "")
     sections = shape["sections"]
     return Ok({"id": composed["item_id"], "title": composed["title"], "type": kind or None,
@@ -1407,10 +1331,10 @@ def bead_shape(show: dict, max_code_lines: int) -> Result[dict, ClientError]:
                "design_ratio": round(sections.get("design", 0) / shape["chars"], 2) if shape["chars"] else 0.0, **shape})
 
 
-def shape_beads(beads: list, max_code_lines: int, rec=None) -> Result[dict, ClientError]:
+def shape_beads(beads: list, rec=None) -> Result[dict, ClientError]:
     rows = []
     for b in beads:
-        row = bead_shape(b, max_code_lines)
+        row = bead_shape(b)
         if isinstance(row, Err):
             return row
         rows.append(row.value)
@@ -1425,12 +1349,12 @@ def shape_beads(beads: list, max_code_lines: int, rec=None) -> Result[dict, Clie
     duplicated = [{"paragraph": norm[:80], "chars": len(norm), "beads": ids} for norm, ids in seen.items() if len(ids) >= 2]
     duplicated.sort(key=lambda d: (-len(d["beads"]), -d["chars"], d["paragraph"]))
     totals = {"beads": len(rows), "sprints": sum(1 for r in rows if r["is_sprint"]),
-              "chars": sum(r["chars"] for r in rows), "chars_after_reduction": sum(r["chars_after_reduction"] for r in rows),
+              "chars": sum(r["chars"] for r in rows),
               "code_lines": sum(r["code_lines"] for r in rows), "prose_lines": sum(r["prose_lines"] for r in rows),
               "fenced_blocks": sum(r["fenced_blocks"] for r in rows), "bullets": sum(r["bullets"] for r in rows),
               "table_rows": sum(r["table_rows"] for r in rows), "no_issue_reference": sum(1 for r in rows if r["no_issue_reference"]),
               "duplicated_paragraphs": len(duplicated)}
-    data = {"max_code_lines": max_code_lines, "beads": rows, "duplicated_paragraphs": duplicated, "totals": totals}
+    data = {"beads": rows, "duplicated_paragraphs": duplicated, "totals": totals}
     if rec is not None:
         listed = anchor_list(rec)
         if isinstance(listed, Err):
@@ -1446,15 +1370,14 @@ def shape_beads(beads: list, max_code_lines: int, rec=None) -> Result[dict, Clie
 
 
 def shape_md(data: dict) -> str:
-    lines = ["## Plan shape", "", f"{data['totals']['beads']} bead(s), {data['totals']['sprints']} sprint(s), {data['totals']['chars']} chars "
-             f"({data['totals']['chars_after_reduction']} after code reduction at {data['max_code_lines']} lines), "
+    lines = ["## Plan shape", "", f"{data['totals']['beads']} bead(s), {data['totals']['sprints']} sprint(s), {data['totals']['chars']} chars, "
              f"{data['totals']['no_issue_reference']} without an issue reference, {data['totals']['duplicated_paragraphs']} repeated paragraph(s).", "",
-             "| Bead | Title | Chars | Desc chars | AC chars | Design ratio | After reduction | Code lines | Prose lines | Blocks | Bullets | Table rows | References |",
-             "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"]
+             "| Bead | Title | Chars | Desc chars | AC chars | Design ratio | Code lines | Prose lines | Blocks | Bullets | Table rows | References |",
+             "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"]
     for r in data["beads"]:
         refs = ", ".join(x for kind in ("github", "req", "adr", "anc") for x in r["references"][kind]) or "none"
         lines.append(f"| {r['id']} | {r['title']} | {r['chars']} | {r['description_chars']} | {r['acceptance_chars']} | {r['design_ratio']:.2f} | "
-                     f"{r['chars_after_reduction']} | {r['code_lines']} | {r['prose_lines']} | {r['fenced_blocks']} | {r['bullets']} | {r['table_rows']} | {refs} |")
+                     f"{r['code_lines']} | {r['prose_lines']} | {r['fenced_blocks']} | {r['bullets']} | {r['table_rows']} | {refs} |")
     lines.append("")
     if data["duplicated_paragraphs"]:
         lines += ["### Paragraphs repeated across beads", "", "| Paragraph (first 80 chars) | Chars | Beads |", "| --- | --- | --- |"]
@@ -1468,8 +1391,6 @@ def shape_md(data: dict) -> str:
 
 
 def cmd_shape(args) -> Result[Any, ClientError]:
-    if args.max_code_lines < 1:
-        return fail("VALIDATION.INPUT", f"--max-code-lines must be a positive integer, got {args.max_code_lines}")
     sources = []
     if args.beads:
         d = pathlib.Path(args.beads)
@@ -1493,7 +1414,7 @@ def cmd_shape(args) -> Result[Any, ClientError]:
         if isinstance(loaded, Err):
             return loaded
         rec = loaded.value
-    shaped = shape_beads(beads, args.max_code_lines, rec)
+    shaped = shape_beads(beads, rec)
     if isinstance(shaped, Err):
         return shaped
     data = shaped.value
@@ -2442,9 +2363,10 @@ def cmd_dedupe(args) -> Result[dict, ClientError]:
     pairs = []
     for i, a in enumerate(anchors):
         for b in anchors[i + 1:]:
-            score, fa, fb = best_similarity(a.get("statement") or "", anchor_quote(a), b.get("statement") or "", anchor_quote(b))
+            score = best_similarity(a.get("statement") or "", b.get("statement") or "")
             if score >= threshold:
-                pairs.append({"a": a.get("id"), "b": b.get("id"), "jaccard": round(score, 3), "field_a": fa, "field_b": fb})
+                pairs.append({"a": a.get("id"), "b": b.get("id"), "jaccard": round(score, 3),
+                              "field_a": "statement", "field_b": "statement"})
     pairs.sort(key=lambda p: (-p["jaccard"], str(p["a"]), str(p["b"])))
     loaded = answers_file(args.answers_file, "'<a>|<b>'")
     if isinstance(loaded, Err):
@@ -2697,10 +2619,7 @@ def load_rubric_inputs(args) -> Result[tuple, ClientError]:
             return Err(decidr_client.from_tool_error(checked.error))
         for question in sealed["questions"].values():
             if (not isinstance(question, dict) or set(question) != {"type", "instructions", "criteria"}
-                    or question["type"] != "choice" or not isinstance(question["instructions"], str)
-                    or not question["instructions"].strip() or not isinstance(question["criteria"], dict)
-                    or set(question["criteria"]) != {"yes", "no", "unclear"}
-                    or any(not isinstance(v, str) or not v.strip() for v in question["criteria"].values())):
+                    or _choice_question_problem(question)):
                 return fail("RUBRIC.QUESTIONS", "rubric requires five choice questions with instructions and yes/no/unclear criteria")
         qs = {"questions": sealed["questions"]}
     if intent_path:
@@ -3608,16 +3527,6 @@ def trace_provenance(records: list, cells: list, overlap) -> None:
                                for i, st in enumerate(record_statements(r))]
 
 
-def record_statements(r: dict) -> list:
-    """A record's statements as Raptor serves them: its statement list (REQ/NFR), else an ADR's decision as one block."""
-    listed = r["obligations"]["statements"] or []
-    if listed:
-        return [s.get("text", "") if isinstance(s, dict) else str(s) for s in listed]
-    decision = r["raptor"].get("decision")
-    text = decision.get("text") if isinstance(decision, dict) else decision
-    return [text] if text else []
-
-
 def record_text(r: dict) -> str:
     """The record as Raptor serves it, as text: id and title, its statement paragraph (an ADR's context), then each statement."""
     raptor = r["raptor"]
@@ -3671,7 +3580,8 @@ def overlap_summary(overlap: list, records: list) -> dict:
     for o in overlap:
         if o["class"] == "duplicate":
             restated.setdefault(o["partner"], set()).add(o["statement_index"])
-    per_record = {r["id"]: {"statements_restated": len(restated.get(r["id"], ())), "statements_total": len(record_statements(r))}
+    per_record = {r["id"]: {"statements_restated": len(restated.get(r["id"], ())),
+                             "statements_total": len(record_statements(r))}
                   for r in records}
     return {"per_record": per_record,
             "fully_restated": [rid for rid, n in per_record.items() if n["statements_total"] and n["statements_restated"] == n["statements_total"]]}
@@ -3871,6 +3781,22 @@ class TrackerReader:
         return fail("TRACKER.READ", f"{{ tracker }} show {bead_id} --json did not print one bead",
                     action="Check the bead id with `{{ tracker }} show <id>`.")
 
+    def show_many(self, bead_ids: list) -> Result[dict, ClientError]:
+        """Read requested beads in a batch when available, then read missing ids alone."""
+{% if tracker == "br" %}
+        got = self._json(["show", *bead_ids, "--json"], "{{ tracker }} show <items>")
+        found = ({v["id"]: v for v in (got.value if isinstance(got.value, list) else [got.value]) if isinstance(v, dict) and isinstance(v.get("id"), str) and v["id"] in bead_ids} if isinstance(got, Ok) else {})
+{% elif tracker == "bd" %}
+        found = {}
+{% endif %}
+        for bead_id in bead_ids:
+            if bead_id not in found:
+                fallback = self.show(bead_id)
+                if isinstance(fallback, Err):
+                    return fallback
+                found[bead_id] = fallback.value
+        return Ok(found)
+
     def children(self, bead: dict) -> Result[list, ClientError]:
         """Child records with status (closed children carry close_reason)."""
 {% if tracker == "br" %}
@@ -3964,26 +3890,31 @@ def bead_request_lines(args, reader: TrackerReader) -> Result[list, ClientError]
         for child in children.value:
             if not isinstance(child, dict) or child.get("status") == "closed" or not child.get("id"):
                 continue  # a closed candidate was rejected; its record stays in the tracker
-            shown = reader.show(str(child["id"]))
-            if isinstance(shown, Err):
-                return shown
-            cand = bead_candidate(base.value, a, args.gate, shown.value, str(child["id"]))
+            child_id = str(child["id"])
+            candidate = child
+            if not isinstance(child.get("description"), str):
+                shown = reader.show(child_id)
+                if isinstance(shown, Err):
+                    return shown
+                candidate = shown.value
+            cand = bead_candidate(base.value, a, args.gate, candidate, child_id)
             if isinstance(cand, Err):
                 return cand
             candidates.append(cand.value)
     anchor_state = {"id": a["id"], "statement": a.get("statement") or "", "scope": a.get("scope") or "", "kind": anchor_kind(a)}
     lines = []
+    shown_items = reader.show_many(args.item)
+    if isinstance(shown_items, Err):
+        return shown_items
     for item_id in args.item:
-        shown = reader.show(item_id)
-        if isinstance(shown, Err):
-            return shown
+        shown = shown_items.value[item_id]
         children = None
         if args.gate == "dev":
-            listed = reader.children(shown.value)
+            listed = reader.children(shown)
             if isinstance(listed, Err):
                 return listed
             children = listed.value
-        composed = compose_item_text(shown.value, children, list(COMPOSE_FOR[args.gate]))
+        composed = compose_item_text(shown, children, list(COMPOSE_FOR[args.gate]))
         if isinstance(composed, Err):
             return composed
         lines.append({"item": {"id": item_id, "title": composed.value["title"], "text": composed.value["text"]},
@@ -4777,20 +4708,9 @@ def add_judge_options(parser, with_item: bool) -> None:
     parser.add_argument("--repository-root", default=".", help=ROOT_HELP)
 
 
-class _UsageError(Exception):
-    pass
-
-
-class _JsonArgumentParser(argparse.ArgumentParser):
-    """Usage errors become a VALIDATION.INPUT envelope (exit 2) instead of argparse's text on stderr."""
-
-    def error(self, message):  # argparse hook; never returns
-        raise _UsageError(f"{self.prog}: {message}")
-
-
 def build_parser() -> argparse.ArgumentParser:
-    p = _JsonArgumentParser(prog="jev_judge.py", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    sub = p.add_subparsers(dest="cmd", required=True, parser_class=_JsonArgumentParser)
+    p = JsonArgumentParser(prog="jev_judge.py", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="cmd", required=True, parser_class=JsonArgumentParser)
 
     a = sub.add_parser("add", help="append an anchor record (lints the statement, refuses likely duplicates); data.added")
     a.add_argument("--anchors", required=True)
@@ -4936,7 +4856,6 @@ def build_parser() -> argparse.ArgumentParser:
     sh.add_argument("--children-json", default="", help="output of `{% if tracker == "br" %}br show <child id>... --json{% elif tracker == "bd" %}bd children <id> --json{% endif %}`: every child is shaped")
     sh.add_argument("--show-json", action="append", help="output of `{{ tracker }} show <id> --json`; repeatable")
     sh.add_argument("--anchors", default="", help="anchors.json: report unknown ANC references and anchors no bead references")
-    sh.add_argument("--max-code-lines", type=int, default=DEFAULT_MAX_CODE_LINES, help="chars_after_reduction reduces every fenced block longer than this")
     sh.add_argument("--format", choices=("json", "md"), default="json")
     sh.set_defaults(func=cmd_shape)
 
@@ -5040,7 +4959,7 @@ def _main(argv=None) -> int:
     usage = None
     try:
         args = build_parser().parse_args(argv)
-    except _UsageError as exc:
+    except UsageError as exc:
         usage = str(exc)
     if decidr_client is None:
         missing = ToolError("DEPENDENCY.SC_DECIDR", "the sc-decidr wheel is not installed", "Install sc-decidr for the Python that runs this script.")

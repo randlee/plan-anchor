@@ -593,10 +593,9 @@ class DedupeTests(JevTestCase):
         self.assertEqual(jj.tokens("The CLI's --json output is stable, i.e. versioned."), {"cli", "json", "output", "stable", "versioned"})
         self.assertEqual(jj.jaccard(set(), set()), 0.0)
         self.assertEqual(jj.jaccard({"a", "b"}, {"b", "c"}), 1 / 3)
-        score, fa, fb = jj.best_similarity(STATEMENT, QUOTE, self.A, "copy the libraries from the legacy repo and remove the legacy-specific code")
-        self.assertEqual((fa, fb), ("statement", "statement"))
+        score = jj.best_similarity(STATEMENT, self.A)
         self.assertGreater(score, 0.7)
-        self.assertEqual(jj.best_similarity("", "", "", "")[0], 0.0)
+        self.assertEqual(jj.best_similarity("", ""), 0.0)
 
     def test_deterministic_pairs_and_exit_code(self):
         with tempfile.TemporaryDirectory() as d:
@@ -1408,6 +1407,11 @@ class JudgeFixtureTests(JevTestCase):
         self.assertEqual((code, out["success"], out["error"]["code"]), (2, False, "FIXTURE.MISSING"))
         self.assertEqual((out["data"]["summary"]["pass"], out["data"]["summary"]["errors"]), (False, ["ANC-001"]))
 
+    def test_empty_star_fixture_is_passed_to_the_answer_parser(self):
+        fixture = write(self.d.name, "answers.json", {"*": {}})
+        code, out = self.judge("--anchor", "ANC-001", "--answers-file", fixture)
+        self.assertEqual((code, out["error"]["code"]), (2, "DECIDR.RESPONSE_INVALID"))
+
     def test_malformed_fixture_answer_is_response_invalid(self):
         cases = {
             "answer IDs": lambda answers: answers.update({"unexpected": answers.pop("relevant")}),
@@ -1738,35 +1742,6 @@ impl StepSelector {
 
 
 class PlanSizeTests(JevTestCase):
-    def test_long_code_block_is_reduced_to_signatures_with_a_marker(self):
-        text, stats = jj.reduce_code("Design:\n\n" + RUST_BLOCK + "\n\nDone.", 8)
-        self.assertIn("```rust\npub struct StepSelector {\nimpl StepSelector {\n    pub fn matches(\n        &self,\n        step: &Step,\n    ) -> bool {\n", text)
-        self.assertIn("<redacted: 8 of 14 code lines are in the plan but were not sent to Jev>\n```", text)
-        self.assertNotIn("self.groups.iter()", text)
-        self.assertTrue(text.startswith("Design:") and text.endswith("Done."))
-        self.assertEqual(stats, {"blocks": 1, "lines": 8})
-
-    def test_short_blocks_and_prose_are_untouched(self):
-        short = 'Intro\n```toml\n[lint]\nprofile = "ci"\n```\nOutro'
-        self.assertEqual(jj.reduce_code(short, 8), (short, {"blocks": 0, "lines": 0}))
-        self.assertEqual(jj.reduce_code(RUST_BLOCK, 15)[1], {"blocks": 0, "lines": 0})
-
-    def test_block_without_signatures_keeps_only_the_marker(self):
-        block = "```text\n" + "\n".join(f"line {n}" for n in range(12)) + "\n```"
-        text, stats = jj.reduce_code(block, 8)
-        self.assertEqual(text, "```text\n<redacted: 12 of 12 code lines are in the plan but were not sent to Jev>\n```")
-        self.assertEqual(stats, {"blocks": 1, "lines": 12})
-
-    def test_unterminated_fence_is_reduced_and_closed(self):
-        text, stats = jj.reduce_code("```rust\n" + "fn a() {}\n" + "x();\n" * 10, 8)
-        self.assertTrue(text.startswith("```rust\nfn a() {}\n<redacted: ") and text.endswith("\n```"))
-        self.assertEqual(stats["blocks"], 1)
-
-    def test_signatures_across_languages(self):
-        body = ["def run(argv):", "class Runner:", "lint *profile:", "[tool.lint]", "export function main() {",
-                "build() {", "pub(crate) const MAX_STEPS: usize = 8;", "x = 1", "    return x", "let y = 2;"]
-        self.assertEqual(jj.signature_lines(body), body[:7])
-
     def test_size_breakdown_separates_sections_prose_and_code(self):
         text = "# T\n\n## Description\n\nwhy\n\n## Design\n\n```rust\nfn a() {}\n```\n"
         size = jj.size_breakdown(text)
@@ -1805,11 +1780,10 @@ class ShapeTests(JevTestCase):
 
     def test_shape_text_metrics(self):
         text = ok(jj.compose_item_text(json.loads(Path(self.b1).read_text())))["text"]
-        s = jj.shape_text(text, 8)
+        s = jj.shape_text(text)
         self.assertEqual(set(s["sections"]), {"title", "description", "design", "acceptance_criteria"})
         self.assertEqual((s["fenced_blocks"], s["code_lines"], s["bullets"], s["table_rows"]), (1, 14, 3, 3))
-        self.assertEqual(s["code_reduced"], {"blocks": 1, "lines": 8})
-        self.assertLess(s["chars_after_reduction"], s["chars"])
+        self.assertEqual(s["chars"], len(text))
         self.assertEqual(s["references"], {"github": [], "req": ["REQ-014"], "adr": [], "anc": ["ANC-001"]})
         self.assertFalse(s["no_issue_reference"])
         self.assertIn(SHARED_PARAGRAPH, s["paragraphs"])
@@ -1835,7 +1809,7 @@ class ShapeTests(JevTestCase):
         t = data["totals"]
         self.assertEqual((t["beads"], t["sprints"], t["fenced_blocks"], t["no_issue_reference"], t["duplicated_paragraphs"]), (3, 1, 1, 1, 1))
         self.assertEqual(t["chars"], sum(b["chars"] for b in data["beads"]))
-        self.assertLess(t["chars_after_reduction"], t["chars"])
+        self.assertEqual(t["chars"], sum(b["chars"] for b in data["beads"]))
         self.assertEqual((by_id["ex-1"]["unknown_anchor_references"], data["anchors_not_referenced"]), ([], ["ANC-002"]))
 
     def test_sprint_detection_and_plan_gate_columns(self):
@@ -1865,15 +1839,15 @@ class ShapeTests(JevTestCase):
 
     def test_shape_other_sources_markdown_and_errors(self):
         children = write(self.d.name, "children.json", [json.loads(Path(self.b2).read_text())[0], json.loads(Path(self.b3).read_text())[0]])
-        code, out = run_cli(["shape", "--children-json", children, "--show-json", self.b1, "--max-code-lines", "20"])
+        code, out = run_cli(["shape", "--children-json", children, "--show-json", self.b1])
         self.assertEqual((code, [b["id"] for b in out["data"]["beads"]]), (0, ["ex-2", "ex-3", "ex-1"]))
-        self.assertEqual(out["data"]["beads"][2]["code_reduced"], {"blocks": 0, "lines": 0})
+        self.assertEqual(out["data"]["beads"][2]["chars"], len(ok(jj.compose_item_text(json.loads(Path(self.b1).read_text())))["text"]))
         self.assertNotIn("anchors_not_referenced", out["data"])
         code, md = run_cli(["shape", "--beads", str(Path(self.d.name) / "beads"), "--format", "md"])
         self.assertEqual(code, 0)
-        self.assertIn("| Bead | Title | Chars | Desc chars | AC chars | Design ratio | After reduction | Code lines | Prose lines | Blocks | Bullets | Table rows | References |", md)
+        self.assertIn("| Bead | Title | Chars | Desc chars | AC chars | Design ratio | Code lines | Prose lines | Blocks | Bullets | Table rows | References |", md)
         self.assertIn("| ex-1 | Sprint 1 runtime crates | ", md)
-        self.assertRegex(md, r"\| ex-3 \| Docs pass \| 82 \| 0 \| 0 \| 0\.00 \| 82 \| ")
+        self.assertRegex(md, r"\| ex-3 \| Docs pass \| 82 \| 0 \| 0 \| 0\.00 \| 0 \| ")
         self.assertIn("| ex-3 | Docs pass | ", md)
         self.assertIn("REQ-014, ANC-001 |", md)
         self.assertIn("### Paragraphs repeated across beads", md)
@@ -1887,8 +1861,6 @@ class ShapeTests(JevTestCase):
         empty.mkdir()
         code, out = run_cli(["shape", "--beads", str(empty)])
         self.assertEqual((code, out["error"]["code"]), (2, "INPUT.EMPTY"))
-        code, out = run_cli(["shape", "--show-json", self.b1, "--max-code-lines", "0"])
-        self.assertEqual((code, out["error"]["code"]), (2, "VALIDATION.INPUT"))
         self.assertEqual(sorted(p.name for p in Path(self.d.name).iterdir()), ["anchors.json", "bad.json", "beads", "children.json", "empty"])  # writes nothing
 
 
@@ -2466,9 +2438,36 @@ class ComposeHeadingTests(JevTestCase):
         self.assertNotIn("Goal", size["sections"])
         self.assertIn("Description", size["sections"])
 
-    def test_no_redaction_marker_when_nothing_dropped(self):
-        body = "\n".join(f"fn f{i}() {{}}" for i in range(12))
-        text = f"# t\n\n## Design\n\n```rust\n{body}\n```\n"
-        reduced, stats = jj.reduce_code(text, 8)
-        self.assertNotIn("<redacted", reduced)
-        self.assertEqual(stats["lines"], 0)
+
+class AtomicTextTests(JevTestCase):
+    def test_atomic_write_uses_unique_temporaries_and_base_file_modes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / "answers.json"
+            reference = root / "reference.txt"
+            replaced = []
+            replace = Path.replace
+
+            def recording_replace(source, destination):
+                replaced.append(Path(source))
+                replace(source, destination)
+
+            current_umask = os.umask(0o022)
+            try:
+                reference.write_text("reference", encoding="utf-8")
+                with mock.patch.object(Path, "replace", autospec=True, side_effect=recording_replace):
+                    jj.write_text_atomic(str(path), "first")
+                    self.assertEqual(path.read_text(encoding="utf-8"), "first")
+                    self.assertEqual(path.stat().st_mode & 0o777, reference.stat().st_mode & 0o777)
+                    path.chmod(0o640)
+                    jj.write_text_atomic(str(path), "second")
+            finally:
+                os.umask(current_umask)
+
+            self.assertEqual(path.read_text(encoding="utf-8"), "second")
+            self.assertEqual(path.stat().st_mode & 0o777, reference.stat().st_mode & 0o777)
+            if os.name == "posix":
+                self.assertEqual(path.stat().st_mode & 0o777, 0o644)
+            self.assertEqual(len(replaced), 2)
+            self.assertNotEqual(replaced[0], replaced[1])
+            self.assertTrue(all(not temporary.exists() for temporary in replaced))

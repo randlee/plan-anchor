@@ -14,6 +14,7 @@ import io
 import json
 import os
 from pathlib import Path
+import subprocess
 from child_support import run_test_child
 import sys
 import tempfile
@@ -666,6 +667,7 @@ class BeadBatchTests(TournamentCase):
             f"#!{sys.executable}\nimport json, sys\ndb = json.load(open({db!r}))\n"
             f"open({str(calls)!r}, 'a').write(' '.join(sys.argv[1:]) + '\\n')\n"
             "args = [a for a in sys.argv[1:] if a != '--json']\n"
+            "if args == ['show', 'ex-c1']:\n    sys.exit(4)\n"
             "if args[0] == 'show':\n    print(json.dumps([db[i] for i in args[1:]]))\n"
             "elif args[0] == 'children':\n    print(json.dumps([b for b in db.values() if b.get('parent') == args[1]]))\n"
             "else:\n    sys.exit(3)\n", encoding="utf-8")
@@ -703,6 +705,16 @@ class BeadBatchTests(TournamentCase):
         self.assertEqual(out, "".join(json.dumps(x, ensure_ascii=False) + "\n" for x in expected))
         verbs = {line.split()[0] for line in self.calls.read_text(encoding="utf-8").splitlines()}
         self.assertLessEqual(verbs, {"show", "children"})  # reads only
+        calls = self.calls.read_text(encoding="utf-8").splitlines()
+        if TEST_TRACKER == "bd":
+            self.assertIn("show ex-7 --json", calls)
+            self.assertIn("show ex-8 --json", calls)
+            self.assertNotIn("show ex-7 ex-8 --json", calls)
+        else:
+            self.assertIn("show ex-7 ex-8 --json", calls)
+        self.assertIn("children ex-q --json" if TEST_TRACKER == "bd" else "show ex-c1 ex-c2 ex-c3 --json", calls)
+        self.assertNotIn("show ex-c1 --json", calls)
+        self.assertNotIn("show ex-c3 --json", calls)
 
     def test_without_candidates_only_the_question_bead_is_judged(self):
         code, out = self.bead_batch("--emit")
@@ -739,6 +751,43 @@ class BeadBatchTests(TournamentCase):
         self.anchors = self.put("plan/anchors.json", record(anchor(beads={"anchor": None, "plan_questions": "ex-7", "dev_questions": None})))
         code, out = self.bead_batch("--emit")
         self.assertEqual((code, out["error"]["code"]), (2, "QUESTIONS.BEAD_MALFORMED"), out)
+
+    def test_unreadable_candidate_child_returns_the_tracker_error(self):
+        child = dict(self.BEADS["ex-c1"], description=None)
+        self.put("bin/beads.json", dict(self.BEADS, **{"ex-c1": child}))
+        code, out = self.bead_batch("--candidates", "--emit")
+        self.assertEqual((code, out["error"]["code"]), (2, "TRACKER.READ"), out)
+
+    def _reader_run_after_batch_error(self, argv, **kwargs):
+        self.reader_calls.append(argv[1:-1])
+        ids = argv[2:-1]
+        if len(ids) > 1:
+            return subprocess.CompletedProcess(argv, 1, "", "one id is unknown")
+        bead_id = ids[0]
+        if bead_id == "missing":
+            return subprocess.CompletedProcess(argv, 1, "", f"unknown bead {bead_id}")
+        return subprocess.CompletedProcess(argv, 0, json.dumps({"id": bead_id}), "")
+
+    def test_show_many_batch_error_reports_the_bad_id_from_its_single_read(self):
+        self.reader_calls = []
+        reader = jj.TrackerReader(TEST_TRACKER, Path.cwd(), run=self._reader_run_after_batch_error)
+        result = reader.show_many(["good", "missing"])
+        self.assertIsInstance(result, jj.Err)
+        self.assertIn("missing", result.error.message)
+        if TEST_TRACKER == "br":
+            self.assertEqual(self.reader_calls, [["show", "good", "missing"], ["show", "good"], ["show", "missing"]])
+        else:
+            self.assertEqual(self.reader_calls, [["show", "good"], ["show", "missing"]])
+
+    def test_show_many_batch_error_reads_all_ids_individually(self):
+        self.reader_calls = []
+        reader = jj.TrackerReader(TEST_TRACKER, Path.cwd(), run=self._reader_run_after_batch_error)
+        result = reader.show_many(["good-a", "good-b"])
+        self.assertIsInstance(result, jj.Ok)
+        self.assertEqual(result.value, {"good-a": {"id": "good-a"}, "good-b": {"id": "good-b"}})
+        expected = [["show", "good-a", "good-b"], ["show", "good-a"], ["show", "good-b"]] if TEST_TRACKER == "br" else [
+            ["show", "good-a"], ["show", "good-b"]]
+        self.assertEqual(self.reader_calls, expected)
 
 
 if __name__ == "__main__":
