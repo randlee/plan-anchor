@@ -13,6 +13,10 @@
 - Triage answers in an `--answers-file` are checked with their questions; a malformed one is refused with `DECIDR.RESPONSE_INVALID`.
 - `scripts/build-examples.py` replays the recorded answers from a server on 127.0.0.1 through a scratch session database; `pages.yml` installs the wheel for it.
 
+## 0.16.6 — 2026-12-26
+
+- Pin sc-decidr 0.6.0 and regenerate the shared client.
+
 ## 0.16.5 — 2026-12-25
 
 - Pin sc-decidr 0.5.3 and regenerate the shared client.
