@@ -87,7 +87,7 @@ Hermes distribution is likewise deferred; it has no marketplace manifest and thi
 | --- | --- | --- |
 | `python3` 3.11+ | everything | Scripts are standard-library only except `anchor_tracker.py` and `plan_anchor_settings.py` (PyYAML) and `jev_judge.py` (`sc-decidr`) |
 | `sc-compose` CLI 1.10.1+ | tuning and report rendering | Install the [release binary](https://github.com/randlee/sc-compose/releases) with the commands in the installed reference; the PyPI wheel does not install this command |
-| `sc-decidr` wheel | the installer and every `jev_judge.py` command | Install `sc-decidr>=0.6.3,<0.7` from [PyPI](https://pypi.org/project/sc-decidr/). The installer renders `scripts/decidr_client.py` from it. |
+| `sc-decidr` wheel | the installer and every `jev_judge.py` command | Install `sc-decidr>=0.6.4,<0.7` from [PyPI](https://pypi.org/project/sc-decidr/). The installer renders `scripts/decidr_client.py` from it. |
 | PyYAML 5.1+ | anchor tracker selection, live Jev calls | `python3 -m pip install pyyaml`; reads `.sc/plan-anchor/settings.yaml` |
 | `br` ([beads_rust](https://github.com/Dicklesworthstone/beads_rust)) 0.7.x, or `bd` ([beads](https://github.com/steveyegge/beads)) 1.x with an existing Dolt-backed `.beads/` | the bead tree and reading beads | `anchor_tracker.py resolve` selects one (see installation-and-troubleshooting); agents use it read-only; the skill creates anchor beads and posts comments from the main session |
 | `TYPESAFE_API_KEY` or a platform credential | the Jev-backed workflow | The environment key wins; a local interactive host may otherwise use the documented macOS Keychain, Windows Credential Manager, or Linux Secret Service entry. Cloud and remote agents use platform secrets; never commit a key. |
@@ -177,7 +177,7 @@ In a Claude Code, Codex, or Cursor session the installed skill does this for you
 | `not_applicable` | The anchor does not govern this item | Nothing | Nothing |
 | `excluded` | Not asked: the anchor's `exclude` list names this item, with a reason | Nothing | Nothing |
 
-Every live run is recorded in plan-anchor's tables in the sc-agent session database, so edits can be diffed against the last run. Coverage, counts and "satisfied anywhere" are computed from those rows, never asked of Jev. Verdicts are gate outcomes, but before editing on one, the caller re-reads the exact text that was sent and says so in the report if Jev looks wrong.
+Every live run is recorded in the common result tables for plan-anchor in the sc-agent session database, so edits can be diffed against the last run. Coverage, counts and "satisfied anywhere" are computed from those rows, never asked of Jev. Verdicts are gate outcomes, but before editing on one, the caller re-reads the exact text that was sent and says so in the report if Jev looks wrong.
 
 ### Trace classes
 
@@ -250,7 +250,7 @@ python3 -m pip install "jsonschema>=4,<5" "pyyaml>=5.1" "sc-compose>=1.10.1"
 python3 -m unittest discover -s tests/sc-plan-anchor -v
 ```
 
-Install the wheel with `python3 -m pip install 'sc-decidr>=0.6.3,<0.7'` before running these tests. The sc-decidr range is `SC_DECIDR_SPEC` in `plugins/sc-plan-anchor/install.py`; the dependency-floor CI job installs its floor. The dependency-floor CI job also runs without PyYAML and with `pyyaml==5.1`; the installer job requires the sc-compose Python wheel as well as its separate CLI.
+Install the wheel with `python3 -m pip install 'sc-decidr>=0.6.4,<0.7'` before running these tests. The sc-decidr range is `SC_DECIDR_SPEC` in `plugins/sc-plan-anchor/install.py`; the dependency-floor CI job installs its floor. The dependency-floor CI job also runs without PyYAML and with `pyyaml==5.1`; the installer job requires the sc-compose Python wheel as well as its separate CLI.
 
 Maintainer tests live outside the marketplace plugin so plugin consumers do not
 redistribute or inherit this repository's test suite. They use fixture answers

@@ -230,7 +230,7 @@ Source: OPERATOR; `design/data-model-and-gating.md` §4. Status: shipped.
 
 ### Requirement Statement
 
-Definitions: Jev is TypeSafe's judge model at `api.typesafe.ai`, which answers questions about the scoped text it is sent. An item is one plan item a gate judges. A recorded run is the run row of one live gate run and its result rows in plan-anchor's tables in the sc-decidr session database. Coverage is the matrix of anchors by items that `jev_judge.py coverage` builds; a run-to-run difference is the verdicts changed, added or removed between two recorded runs, as `jev_judge.py diff` reports them.
+Definitions: Jev is TypeSafe's judge model at `api.typesafe.ai`, which answers questions about the scoped text it is sent. An item is one plan item a gate judges. A recorded run is the run row of one live gate run and its result rows in the common result tables in the sc-decidr session database, identified by plan-anchor's tool name. Coverage is the matrix of anchors by items that `jev_judge.py coverage` builds; a run-to-run difference is the verdicts changed, added or removed between two recorded runs, as `jev_judge.py diff` reports them.
 
 **MUST statements:**
 
@@ -254,7 +254,7 @@ Source: PRD "Do the counting in code"; `design/data-model-and-gating.md` §5. St
 
 ### Requirement Statement
 
-Definitions: A recorded run is the run row of one live run and its result rows in plan-anchor's tables in the sc-decidr session database.
+Definitions: A recorded run is the run row of one live run and its result rows in the common result tables in the sc-decidr session database, identified by plan-anchor's tool name.
 
 **MUST statements:**
 
@@ -279,7 +279,7 @@ Source: `design/data-model-and-gating.md` §1–2; OPERATOR (phase j session-log
 
 ### Requirement Statement
 
-Definitions: Jev is TypeSafe's judge model at `api.typesafe.ai`, which answers questions about the scoped text it is sent. A recorded run is the run row of one live run and its result rows in plan-anchor's tables in the sc-decidr session database. An anchor result is one anchor's result row. A session row is the session database row for one `session_id`; Jev's answers and `model_answered` are read from it. The attempts of a verdict are in its anchor result. The session row does not hold this count: it holds only the attempts of its own answered request, a query that failed has no session row, and one verdict can use several queries.
+Definitions: Jev is TypeSafe's judge model at `api.typesafe.ai`, which answers questions about the scoped text it is sent. A recorded run is the run row of one live run and its result rows in the common result tables in the sc-decidr session database, identified by plan-anchor's tool name. An anchor result is one anchor's result row. A session row is the session database row for one `session_id`; Jev's answers and `model_answered` are read from it. The attempts of a verdict are in its anchor result. The session row does not hold this count: it holds only the attempts of its own answered request, a query that failed has no session row, and one verdict can use several queries.
 
 **MUST statements:**
 

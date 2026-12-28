@@ -14,6 +14,7 @@ import io
 import json
 import os
 from pathlib import Path
+import subprocess
 from child_support import run_test_child
 import sys
 import tempfile
@@ -249,9 +250,9 @@ class TournamentTests(TournamentCase):
         self.assertEqual(event["oracle"]["sha256"], sha(oracle()))
         self.assertEqual((event["evidence"]["run_ids"], len(event["evidence"]["raw_response_sha256"])), ([data["run_id"]], 18))
         self.assertEqual(variables["metadata"]["correlation_id"], CORRELATION)
-        self.assertEqual(self.rows("SELECT mode, status FROM plan_anchor_runs JOIN runs USING (run_id) WHERE run_id = ?", data["run_id"]), [["tournament", "complete"]])
-        lines = self.rows("SELECT r.detail_json, r.verdict, s.role, s.session_id FROM plan_anchor_results r "
-                          "JOIN plan_anchor_result_sessions s USING (run_id, seq)")
+        self.assertEqual(self.rows("SELECT mode, status FROM result_runs JOIN runs USING (run_id) WHERE run_id = ?", data["run_id"]), [["tournament", "complete"]])
+        lines = self.rows("SELECT r.detail_json, r.verdict, s.role, s.session_id FROM results r "
+                          "JOIN result_sessions s USING (run_id, seq)")
         self.assertEqual(len(lines), 72)
         detail, verdict, role, session_id = next(x for x in lines if json.loads(x[0])["request_id"] == f"{CORRELATION}/P-SILENT/ANC-001/S0/r2")
         self.assertEqual((verdict, role), ("not_addressed", "first"))
@@ -348,7 +349,7 @@ class TournamentTests(TournamentCase):
         self.assertEqual((data["accepted"], data["selected_bundle"], data["retries"], data["failed_calls"]),
                          (True, "S0", 4, [f"{CORRELATION}/FX-PASS/ANC-001/S1/r1"]))
         self.assertFalse(self.rankings(self.result_vars())["S1"]["complete"])
-        [[verdict, attempts, error]] = self.rows("SELECT verdict, attempts, error_json FROM plan_anchor_results WHERE error_json IS NOT NULL")
+        [[verdict, attempts, error]] = self.rows("SELECT verdict, attempts, error_json FROM results WHERE error_json IS NOT NULL")
         self.assertEqual((verdict, attempts, json.loads(error)["code"]), ("error", 5, "DECIDR.OVERLOADED"))
 
     def test_rescoring_a_recorded_run_gives_the_same_score(self):
@@ -423,7 +424,7 @@ class TournamentTests(TournamentCase):
         value = oracle()
         value["cases"][0]["item"]["text"] += " Send Bearer tok-123456 first."
         dry = self.ran(None, oracle_value=value, extra=("--dry-run",))
-        self.assertEqual((self.sent, LOOPBACK.received, self.rows("SELECT run_id FROM plan_anchor_runs")), ([], [], []))
+        self.assertEqual((self.sent, LOOPBACK.received, self.rows("SELECT run_id FROM result_runs")), ([], [], []))
         self.assertEqual([p.name for p in (self.d / "t").iterdir()], ["oracle.frozen.json"])  # no request file
         self.live(fixture_for(), oracle_value=value)
         self.assertEqual((len(self.sent), len({r["request_id"] for r in dry["requests"]})), (72, 72))
@@ -432,7 +433,7 @@ class TournamentTests(TournamentCase):
     def test_live_run_fails_closed_without_credentials(self):
         with consented():  # the default reply is a provider without a key
             self.refused("AUTH.CREDENTIALS", None)
-        self.assertEqual(self.rows("SELECT status FROM plan_anchor_runs"), [["failed"]])
+        self.assertEqual(self.rows("SELECT status FROM result_runs"), [["failed"]])
         self.assertFalse((self.d / "t" / "result_vars.json").exists())
 
 
@@ -485,8 +486,8 @@ class BatchTests(TournamentCase):
         answers = [wheel_line({"response": {"model": "jev-1.13.0", "answers": plan_answers(comp=c)}}) for c in ("yes", "no")]
         code, lines, err = self.batch([request_line("s1", "text", ("c1", PLAN_QS["questions"]), ("c2", alt_set(1)))], replies=answers)
         self.assertEqual((code, err), (0, ""))
-        rows = self.rows("SELECT r.run_id, s.session_id, r.item_id, r.candidate_id, r.verdict FROM plan_anchor_results r "
-                         "JOIN plan_anchor_result_sessions s USING (run_id, seq) ORDER BY r.seq")
+        rows = self.rows("SELECT r.run_id, s.session_id, r.item_id, r.candidate_id, r.verdict FROM results r "
+                         "JOIN result_sessions s USING (run_id, seq) ORDER BY r.seq")
         self.assertEqual([[line["run_id"], line["session_id"]] for line in lines], [row[:2] for row in rows])
         self.assertEqual([row[2:] for row in rows], [["s1", "c1", "satisfied"], ["s1", "c2", "not_addressed"]])
 
@@ -577,7 +578,7 @@ class BatchTests(TournamentCase):
         self.assertEqual((code, line["request_id"], line["ok"], line["error"]["attempts"]), (2, "live/s1/ANC-001/c1/r1", False, 5))
         self.assertEqual((line["error"]["code"], line["error"]["message"]), ("DECIDR.OVERLOADED", long_message))
         self.assertEqual(json.loads(err)["data"], {"unanswered": 1, "request_id": "live/s1/ANC-001/c1/r1"})
-        self.assertEqual(self.rows("SELECT verdict, attempts FROM plan_anchor_results"), [["error", 5]])
+        self.assertEqual(self.rows("SELECT verdict, attempts FROM results"), [["error", 5]])
         [options] = LoopbackRun.options
         self.assertEqual((options["model"], options["workers"], options["project"]), ("jev", 2, None))
 
@@ -595,8 +596,8 @@ class BatchTests(TournamentCase):
         with consented(), mock.patch("jev_test_support.reply", side_effect=[answered, KeyboardInterrupt]):
             code, out = run_cli(["batch", "--input", path])
         self.assertEqual((code, out["success"], out["canceled"], out["data"]), (130, False, True, None))
-        self.assertEqual(self.rows("SELECT mode, status FROM plan_anchor_runs JOIN runs USING (run_id)"), [["batch", "canceled"]])
-        self.assertEqual(self.rows("SELECT count(*) FROM plan_anchor_results"), [[0]])
+        self.assertEqual(self.rows("SELECT mode, status FROM result_runs JOIN runs USING (run_id)"), [["batch", "canceled"]])
+        self.assertEqual(self.rows("SELECT count(*) FROM results"), [[0]])
         self.assertEqual(self.rows("SELECT count(*) FROM responses"), [[1]])  # the answer it paid for is still in the wheel's rows
 
     def test_bad_input_is_refused_before_any_line(self):
@@ -666,6 +667,7 @@ class BeadBatchTests(TournamentCase):
             f"#!{sys.executable}\nimport json, sys\ndb = json.load(open({db!r}))\n"
             f"open({str(calls)!r}, 'a').write(' '.join(sys.argv[1:]) + '\\n')\n"
             "args = [a for a in sys.argv[1:] if a != '--json']\n"
+            "if args == ['show', 'ex-c1']:\n    sys.exit(4)\n"
             "if args[0] == 'show':\n    print(json.dumps([db[i] for i in args[1:]]))\n"
             "elif args[0] == 'children':\n    print(json.dumps([b for b in db.values() if b.get('parent') == args[1]]))\n"
             "else:\n    sys.exit(3)\n", encoding="utf-8")
@@ -703,6 +705,16 @@ class BeadBatchTests(TournamentCase):
         self.assertEqual(out, "".join(json.dumps(x, ensure_ascii=False) + "\n" for x in expected))
         verbs = {line.split()[0] for line in self.calls.read_text(encoding="utf-8").splitlines()}
         self.assertLessEqual(verbs, {"show", "children"})  # reads only
+        calls = self.calls.read_text(encoding="utf-8").splitlines()
+        if TEST_TRACKER == "bd":
+            self.assertIn("show ex-7 --json", calls)
+            self.assertIn("show ex-8 --json", calls)
+            self.assertNotIn("show ex-7 ex-8 --json", calls)
+        else:
+            self.assertIn("show ex-7 ex-8 --json", calls)
+        self.assertIn("children ex-q --json" if TEST_TRACKER == "bd" else "show ex-c1 ex-c2 ex-c3 --json", calls)
+        self.assertNotIn("show ex-c1 --json", calls)
+        self.assertNotIn("show ex-c3 --json", calls)
 
     def test_without_candidates_only_the_question_bead_is_judged(self):
         code, out = self.bead_batch("--emit")
@@ -739,6 +751,43 @@ class BeadBatchTests(TournamentCase):
         self.anchors = self.put("plan/anchors.json", record(anchor(beads={"anchor": None, "plan_questions": "ex-7", "dev_questions": None})))
         code, out = self.bead_batch("--emit")
         self.assertEqual((code, out["error"]["code"]), (2, "QUESTIONS.BEAD_MALFORMED"), out)
+
+    def test_unreadable_candidate_child_returns_the_tracker_error(self):
+        child = dict(self.BEADS["ex-c1"], description=None)
+        self.put("bin/beads.json", dict(self.BEADS, **{"ex-c1": child}))
+        code, out = self.bead_batch("--candidates", "--emit")
+        self.assertEqual((code, out["error"]["code"]), (2, "TRACKER.READ"), out)
+
+    def _reader_run_after_batch_error(self, argv, **kwargs):
+        self.reader_calls.append(argv[1:-1])
+        ids = argv[2:-1]
+        if len(ids) > 1:
+            return subprocess.CompletedProcess(argv, 1, "", "one id is unknown")
+        bead_id = ids[0]
+        if bead_id == "missing":
+            return subprocess.CompletedProcess(argv, 1, "", f"unknown bead {bead_id}")
+        return subprocess.CompletedProcess(argv, 0, json.dumps({"id": bead_id}), "")
+
+    def test_show_many_batch_error_reports_the_bad_id_from_its_single_read(self):
+        self.reader_calls = []
+        reader = jj.TrackerReader(TEST_TRACKER, Path.cwd(), run=self._reader_run_after_batch_error)
+        result = reader.show_many(["good", "missing"])
+        self.assertIsInstance(result, jj.Err)
+        self.assertIn("missing", result.error.message)
+        if TEST_TRACKER == "br":
+            self.assertEqual(self.reader_calls, [["show", "good", "missing"], ["show", "good"], ["show", "missing"]])
+        else:
+            self.assertEqual(self.reader_calls, [["show", "good"], ["show", "missing"]])
+
+    def test_show_many_batch_error_reads_all_ids_individually(self):
+        self.reader_calls = []
+        reader = jj.TrackerReader(TEST_TRACKER, Path.cwd(), run=self._reader_run_after_batch_error)
+        result = reader.show_many(["good-a", "good-b"])
+        self.assertIsInstance(result, jj.Ok)
+        self.assertEqual(result.value, {"good-a": {"id": "good-a"}, "good-b": {"id": "good-b"}})
+        expected = [["show", "good-a", "good-b"], ["show", "good-a"], ["show", "good-b"]] if TEST_TRACKER == "br" else [
+            ["show", "good-a"], ["show", "good-b"]]
+        self.assertEqual(self.reader_calls, expected)
 
 
 if __name__ == "__main__":

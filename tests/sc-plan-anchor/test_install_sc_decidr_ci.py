@@ -1,5 +1,4 @@
-"""Install one pinned wheel from PyPI or its verified GitHub prerelease."""
-import hashlib
+"""Install the minimum supported wheel from PyPI only."""
 import importlib.util
 from pathlib import Path
 import subprocess
@@ -17,9 +16,6 @@ spec.loader.exec_module(installer)
 
 class DecidrWheelInstallerTests(unittest.TestCase):
     def setUp(self):
-        self.env = mock.patch.dict("os.environ", {"RUNNER_OS": "Linux", "RUNNER_ARCH": "X64"})
-        self.env.start()
-        self.addCleanup(self.env.stop)
         self.temp = tempfile.TemporaryDirectory()
         pin_file = Path(self.temp.name) / "install.py"
         pin_file.write_text('SC_DECIDR_SPEC = "sc-decidr>=7.1.2,<8"\n', encoding="utf-8")
@@ -35,10 +31,6 @@ class DecidrWheelInstallerTests(unittest.TestCase):
         error.close()
         raise error
 
-    @staticmethod
-    def download_dir(argv):
-        return Path(argv[argv.index("--dir") + 1])
-
     def test_published_wheel_uses_the_explicit_pin(self):
         with mock.patch.object(installer, "urlopen"), mock.patch.object(installer, "run_child") as run:
             installer.main()
@@ -48,43 +40,14 @@ class DecidrWheelInstallerTests(unittest.TestCase):
             f"sc-decidr=={self.version}",
         ])
 
-    def test_prerelease_wheel_checksum_is_verified_before_install(self):
-        payload = b"verified wheel bytes"
-        asset = f"sc_decidr-{self.version}-cp311-abi3-manylinux_2_28_x86_64.whl"
-
-        def download(argv):
-            if argv[:3] != ["gh", "release", "download"]:
-                return None
-            root = self.download_dir(argv)
-            (root / asset).write_bytes(payload)
-            (root / "checksums.txt").write_text(f"{hashlib.sha256(payload).hexdigest()}  {asset}\n")
-
+    def test_missing_pypi_wheel_is_refused_without_install(self):
         with mock.patch.object(installer, "urlopen", side_effect=self.not_found), \
-                mock.patch.object(installer, "run_child", side_effect=download) as run:
-            installer.main()
-
-        self.assertEqual(run.call_count, 2)
-        self.assertEqual(run.call_args_list[0].args[0][2:4], ["download", f"prerelease/v{self.version}"])
-        self.assertEqual(run.call_args_list[1].args[0][-2], "--no-index")
-        self.assertTrue(run.call_args_list[1].args[0][-1].endswith(asset))
-
-    def test_corrupt_prerelease_wheel_is_refused_before_install(self):
-        asset = f"sc_decidr-{self.version}-cp311-abi3-manylinux_2_28_x86_64.whl"
-
-        def download(argv):
-            if argv[:3] != ["gh", "release", "download"]:
-                return None
-            root = self.download_dir(argv)
-            (root / asset).write_bytes(b"corrupt wheel")
-            (root / "checksums.txt").write_text(f"{'0' * 64}  {asset}\n")
-
-        with mock.patch.object(installer, "urlopen", side_effect=self.not_found), \
-                mock.patch.object(installer, "run_child", side_effect=download) as run:
-            with self.assertRaisesRegex(SystemExit, "Checksum verification failed"):
+                mock.patch.object(installer, "run_child") as run:
+            with self.assertRaisesRegex(SystemExit, "is not published on PyPI"):
                 installer.main()
-        run.assert_called_once()
+        run.assert_not_called()
 
-    def test_non_404_registry_error_does_not_fall_back(self):
+    def test_non_404_registry_error_does_not_install(self):
         def unavailable(*_args, **_kwargs):
             error = HTTPError("url", 503, "unavailable", {}, None)
             error.close()
@@ -96,17 +59,8 @@ class DecidrWheelInstallerTests(unittest.TestCase):
                 installer.main()
         run.assert_not_called()
 
-    def test_unsupported_runner_is_refused_before_network(self):
-        with mock.patch.dict("os.environ", {"RUNNER_OS": "Unsupported", "RUNNER_ARCH": "X64"}), \
-                mock.patch.object(installer, "urlopen") as request, \
-                mock.patch.object(installer, "run_child") as run:
-            with self.assertRaisesRegex(SystemExit, "No sc-decidr wheel for Unsupported/X64"):
-                installer.main()
-        request.assert_not_called()
-        run.assert_not_called()
-
     def test_subprocess_timeout_is_reported(self):
-        with mock.patch.object(installer.subprocess, "run", side_effect=subprocess.TimeoutExpired(["gh"], 300)):
+        with mock.patch.object(installer.subprocess, "run", side_effect=subprocess.TimeoutExpired(["pip"], 300)):
             with self.assertRaises(SystemExit) as caught:
-                installer.run_child(["gh"])
+                installer.run_child(["pip"])
         self.assertEqual(caught.exception.code, 2)

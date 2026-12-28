@@ -4,7 +4,7 @@
 # dependencies = [
 #   "pyyaml>=5.1",
 #   "sc-compose>=1.10.1",
-#   "sc-decidr>=0.6.3,<0.7",
+#   "sc-decidr>=0.6.4,<0.7",
 # ]
 # ///
 """Install plan-anchor (the plan-anchoring skill and its agents) into a folder, rendered for one tracker.
@@ -149,7 +149,6 @@ import shutil
 import stat
 import subprocess
 import sys
-import tempfile
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 from types import ModuleType
 
@@ -173,23 +172,24 @@ def template_body(text: str) -> str:
     return text[end + len("\n---\n"):]
 
 
-def _load_plain_script(name: str) -> ModuleType:
-    """Import ``scripts/<name>.py.j2``, a script template whose body has no template syntax.
-
-    Its rendering for either tracker is its body, byte for byte (test_install.py renders it
-    strictly and compares), so the installer runs the code it installs without needing
-    sc-compose to import. result.py and plan_anchor_paths.py are
-    loaded this way; the tracker-specific scripts are rendered for one tracker and never
-    imported here.
-    """
+def _load_plain_script(name: str, substitutions: tuple[tuple[str, str], ...] = ()) -> ModuleType:
+    """Load a packaged script without sc-compose, substituting settings tracker text when needed."""
     path = SCRIPTS_DIR / f"{name}.py.j2"
     body = template_body(path.read_text(encoding="utf-8"))
+    for old, new in substitutions:
+        if old not in body:
+            raise RuntimeError(f"{path.name} is missing installer substitution {old!r}")
+        body = body.replace(old, new)
     if any(token in body for token in TEMPLATE_SYNTAX):
         raise RuntimeError(f"{path.name} uses template syntax; the installer cannot import it unrendered")
     module = ModuleType(f"sc_plan_anchor_install_{name}")
     module.__file__ = str(path)
     sys.modules[module.__name__] = module  # dataclasses resolve their module through sys.modules
-    exec(compile(body, str(path), "exec"), module.__dict__)
+    previous_path = sys.path.copy()
+    try:
+        exec(compile(body, str(path), "exec"), module.__dict__)
+    finally:
+        sys.path[:] = previous_path
     return module
 
 
@@ -210,7 +210,7 @@ REGISTRY = "registry.yaml"   # per-target file installed in the skill directory
 TEMPLATE_NAME_PREFIX = "name: sc-plan-anchor-"
 SC_COMPOSE_FLOOR = (1, 10, 1)
 SC_COMPOSE_SPEC = "sc-compose>=1.10.1"
-SC_DECIDR_SPEC = "sc-decidr>=0.6.3,<0.7"
+SC_DECIDR_SPEC = "sc-decidr>=0.6.4,<0.7"
 SC_DECIDR_FLOOR, SC_DECIDR_CEILING = (tuple(map(int, (value + ".0.0").split(".")[:3]))
                                      for value in re.findall(r"\d+(?:\.\d+)*", SC_DECIDR_SPEC))
 CLIENT = "scripts/decidr_client.py"   # rendered from the installed sc-decidr wheel's template, never committed here
@@ -383,14 +383,23 @@ def render_template(sc_compose: Any, template: Path, tracker: str, version: str)
     if tracker not in TRACKERS:
         raise ValueError(f"render_template got tracker {tracker!r}")  # caller bug: there is no neutral render
     template = template.resolve()
+    def failure(value):
+        return err("RENDER.FAILED", f"sc-compose could not render {template.name} for {tracker}: {value.message}",
+                   "Fix the template; tests/sc-plan-anchor/test_install.py renders every template.")
+
+    mode = sc_compose.ComposeMode.file(str(template))
+    if isinstance(mode, sc_compose.ScError):
+        return failure(mode)
+    policy = sc_compose.ComposePolicy.create(strict_undeclared_variables=True)
+    if isinstance(policy, sc_compose.ScError):
+        return failure(policy)
     request = sc_compose.ComposeRequest.create(
-        str(template.parent), sc_compose.ComposeMode.file(str(template)),
-        vars_input=template_vars(template, tracker, version),
-        policy=sc_compose.ComposePolicy.create(strict_undeclared_variables=True))
+        str(template.parent), mode, vars_input=template_vars(template, tracker, version), policy=policy)
+    if isinstance(request, sc_compose.ScError):
+        return failure(request)
     rendered = sc_compose.compose_file(request)
     if isinstance(rendered, sc_compose.ScError):
-        return err("RENDER.FAILED", f"sc-compose could not render {template.name} for {tracker}: {rendered.message}",
-                   "Fix the template; tests/sc-plan-anchor/test_install.py renders every template.")
+        return failure(rendered)
     text = rendered.rendered_text
     if not text.endswith("\n"):
         text += "\n"
@@ -503,41 +512,25 @@ def lock_text(version: str, tracker: str, targets: List[str], files: Dict[str, s
 
 
 # ---------------------------------------------------------------- settings and .beads/ (both trackers)
-#
-# The installer is the one program here that knows both trackers: it reads a settings file that may
-# name either, detects the tracker from .beads/ and switches an install between them. The installed
-# scripts are rendered for one tracker and name only it, so the installer does not import them. This
-# section follows their settings file format and .beads/ rules; test_install.py checks that the
-# installed copies parse, and would write, exactly the file the installer writes.
 
-SCHEMA_VERSION = 1
-SETTINGS_RELPATH = ".sc/plan-anchor/settings.yaml"
-SETTINGS_KEYS = ("schema_version", "anchor_tracker", "allow_remote_judge", "plan_dir", "reports_dir", "issue_url_template")
-REPORTS_DIR_DEFAULT = "site/reports/plan-anchor"
-PLAN_DIR_CONVENTION = "docs/plans/phase-<current>"
+# The same settings script runs in the installer, where either tracker is valid.
+_settings = _load_plain_script("plan_anchor_settings", (
+    ('{{ tracker }}', 'br,bd'),
+    ("'anchor_tracker: br,bd'", "'anchor_tracker: br' or 'anchor_tracker: bd'"),
+    ("'br,bd' (this install is rendered for br,bd)", "'br' or 'bd'"),
+    ("""f"Set 'anchor_tracker: br' or 'anchor_tracker: bd' in {path}, or rerun plan-anchor-installer with the other tracker "
+                   "(--tracker) to switch this install." """.rstrip(), "fix"),
+    ("required to read .sc/plan-anchor/settings.yaml", "required to read and write .sc/plan-anchor/settings.yaml"),
+    ('f"Install it: {PYYAML_INSTALL}"',
+     f'"Run with `uv run {Path(__file__).name}`, or install it: python3 -m pip install pyyaml"'),
+    ("from plan_anchor_paths import", f"from {_paths.__name__} import"),
+    ("from result import", f"from {_result.__name__} import"),
+))
+Settings, SCHEMA_VERSION, SETTINGS_RELPATH = _settings.Settings, _settings.SCHEMA_VERSION, _settings.SETTINGS_RELPATH
+read_settings, write_settings = _settings.read_settings, _settings.write_settings
+parse_settings, render_settings = _settings.parse_settings, _settings.render_settings
 METADATA_RELPATH = ".beads/metadata.json"
 INIT_TIMEOUT_SECONDS = 120
-SETTINGS_HEADER = """\
-# .sc/plan-anchor/settings.yaml
-# Repository settings for the sc-plan-anchor plugin; commit this file, never put secrets in it.
-schema_version: {schema_version}
-"""
-TRACKER_LINE = "anchor_tracker: {anchor_tracker}\n"
-REMOTE_JUDGE_LINES = """\
-# allow_remote_judge: may plan text be sent to TypeSafe (Jev) for judging? Only the user decides it.
-allow_remote_judge: {value}
-"""
-PLAN_DIR_LINES = """\
-# plan_dir: the current phase's plan folder (anchors.json, intent.md). Set it again when the phase changes.
-plan_dir: {value}
-"""
-ID_TOKEN = "{id}"
-REPORTS_DIR_LINES = """\
-# reports_dir: the website folder plan-anchor reports and their sources are saved in (references/html-reporting-guidelines.md).
-reports_dir: {value}
-"""
-ISSUE_URL_COMMENT = ("# issue_url_template: link for tracker ids in the change report; the id replaces "
-                     + ID_TOKEN + ".\n")
 DOLT_OUT_OF_SCOPE = (
     "bd is supported only where a Dolt-backed .beads/ already exists; "
     "provisioning Dolt (DoltHub or a Dolt server) is outside this skill."
@@ -546,191 +539,6 @@ INSTALL_HINT = {
     "br": "Install br (beads_rust) and put it on PATH; see references/installation-and-troubleshooting.md.",
     "bd": "Install bd and put it on PATH; see references/installation-and-troubleshooting.md.",
 }
-
-
-@dataclass(frozen=True)
-class Settings:
-    schema_version: int
-    anchor_tracker: Optional[str]
-    allow_remote_judge: Optional[bool] = None
-    plan_dir: Optional[str] = None
-    issue_url_template: Optional[str] = None
-    reports_dir: Optional[str] = None
-
-
-def issue_url_problem(value: Any) -> Optional[str]:
-    """Why ``value`` is not a usable ``issue_url_template``, or None (the installed plan_anchor_settings.py rule)."""
-    if not isinstance(value, str):
-        return "must be a string such as 'https://tracker.example/issues/" + ID_TOKEN + "', got " + type(value).__name__
-    if value != value.strip() or any(c.isspace() for c in value):
-        return "must hold no spaces"
-    if not (value.startswith("https://") or value.startswith("http://")):
-        return "must start with https:// or http://"
-    if value.count(ID_TOKEN) != 1:
-        return "must hold " + ID_TOKEN + " exactly once, where the tracker id goes"
-    return None
-
-
-def reports_dir_problem(value: Any) -> Optional[str]:
-    """Why ``value`` is not a usable ``reports_dir``, or None (the installed plan_anchor_settings.py rule)."""
-    problem = plan_dir_problem(value)
-    return problem.replace("docs/plans/phase-b", REPORTS_DIR_DEFAULT) if problem else None
-
-
-def plan_dir_problem(value: Any) -> Optional[str]:
-    """Why ``value`` is not a usable ``plan_dir``, or None (the installed plan_anchor_settings.py rule)."""
-    if not isinstance(value, str):
-        return f"must be a string such as 'docs/plans/phase-b', got {type(value).__name__}"
-    if not value or value != value.strip():
-        return "must be a non-empty path with no surrounding spaces"
-    if "\\" in value or value.startswith("/") or (len(value) > 1 and value[1] == ":"):
-        return "must be a relative path with forward slashes"
-    if "<" in value or ">" in value:
-        return "still holds a placeholder such as <current>; write the phase id, e.g. docs/plans/phase-b"
-    if any(part in ("", ".", "..") for part in value.split("/")):
-        return "must not hold empty, '.' or '..' parts or end in '/'"
-    return None
-
-
-def _load_yaml() -> Result[Any, ToolError]:
-    try:
-        return Ok(importlib.import_module("yaml"))
-    except ImportError:
-        return err("DEPENDENCY.PYYAML", f"PyYAML is required to read and write {SETTINGS_RELPATH} and is not installed",
-                   f"Run with `uv run {Path(__file__).name}`, or install it: python3 -m pip install pyyaml")
-
-
-def _strict_loader(yaml: Any) -> type:
-    class StrictLoader(yaml.SafeLoader):  # type: ignore[name-defined, misc]
-        def construct_mapping(self, node, deep=False):  # noqa: D401 - PyYAML hook
-            seen = set()
-            for key_node, _ in node.value:
-                key = self.construct_object(key_node, deep=deep)
-                try:
-                    duplicate = key in seen
-                except TypeError:
-                    break  # unhashable key: PyYAML reports it below
-                if duplicate:
-                    raise yaml.constructor.ConstructorError(None, None, f"duplicate key {key!r}", key_node.start_mark)
-                seen.add(key)
-            return super().construct_mapping(node, deep=deep)
-
-    return StrictLoader
-
-
-def parse_settings(text: str, yaml: Any) -> Result[Settings, ToolError]:
-    path = SETTINGS_RELPATH
-    fix = (f"Edit {path}: it must hold 'schema_version: {SCHEMA_VERSION}' and optionally "
-           "'anchor_tracker: br' or 'anchor_tracker: bd', 'allow_remote_judge: true' or 'allow_remote_judge: false', "
-           f"and 'plan_dir: {PLAN_DIR_CONVENTION}' with the phase id.")
-    try:
-        data: Any = yaml.load(text, Loader=_strict_loader(yaml))  # a SafeLoader subclass
-    except yaml.YAMLError as exc:
-        return err("SETTINGS.MALFORMED", f"{path} is not valid YAML: {exc}", fix)
-    if not isinstance(data, dict):
-        return err("SETTINGS.MALFORMED", f"{path} must be a YAML mapping, got {type(data).__name__}", fix)
-    unknown = sorted(str(k) for k in data if k not in SETTINGS_KEYS)
-    if unknown:
-        return err("SETTINGS.UNKNOWN_KEY", f"{path} has unknown key(s): {', '.join(unknown)}",
-                   f"Remove them; supported keys are {', '.join(SETTINGS_KEYS)}.", data={"unknown_keys": unknown})
-    version = data.get("schema_version")
-    if type(version) is not int or version != SCHEMA_VERSION:
-        return err("SETTINGS.SCHEMA_VERSION",
-                   f"{path} schema_version is {version!r}; this plugin reads schema_version {SCHEMA_VERSION}",
-                   fix, data={"schema_version": version if isinstance(version, (int, str)) else None})
-    tracker = data.get("anchor_tracker")
-    if "anchor_tracker" in data and tracker not in TRACKERS:
-        return err("SETTINGS.INVALID_TRACKER", f"{path} anchor_tracker is {tracker!r}; expected 'br' or 'bd'", fix)
-    remote = data.get("allow_remote_judge")
-    if "allow_remote_judge" in data and type(remote) is not bool:
-        return err("SETTINGS.INVALID_REMOTE_JUDGE", f"{path} allow_remote_judge is {remote!r}; expected true or false", fix)
-    plan_dir = data.get("plan_dir")
-    problem = plan_dir_problem(plan_dir) if "plan_dir" in data else None
-    if problem:
-        return err("SETTINGS.INVALID_PLAN_DIR", f"{path} plan_dir is {plan_dir!r}: it {problem}", fix)
-    reports = data.get("reports_dir")
-    problem = reports_dir_problem(reports) if "reports_dir" in data else None
-    if problem:
-        return err("SETTINGS.INVALID_REPORTS_DIR", f"{path} reports_dir is {reports!r}: it {problem}",
-                   f"Edit {path}: set reports_dir to a relative folder such as {REPORTS_DIR_DEFAULT}, or remove the key.")
-    link = data.get("issue_url_template")
-    problem = issue_url_problem(link) if "issue_url_template" in data else None
-    if problem:
-        return err("SETTINGS.INVALID_ISSUE_URL", f"{path} issue_url_template is {link!r}: it {problem}",
-                   f"Edit {path}: set issue_url_template to an http(s) URL holding " + ID_TOKEN + ", or remove the key.")
-    return Ok(Settings(schema_version=version, anchor_tracker=tracker, allow_remote_judge=remote, plan_dir=plan_dir,
-                       issue_url_template=link, reports_dir=reports))
-
-
-def settings_path(root: Path) -> Path:
-    return root.joinpath(*SETTINGS_RELPATH.split("/"))
-
-
-def read_settings(root: Path) -> Result[Optional[Settings], ToolError]:
-    """The settings file exactly at ``root`` (no lookup): ``Ok(None)`` when it is absent."""
-    yaml = _load_yaml()
-    if isinstance(yaml, Err):
-        return yaml
-    path = settings_path(root)
-    if not path.exists() and not path.is_symlink():
-        return Ok(None)
-    try:
-        text = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeError) as exc:
-        return err("SETTINGS.UNREADABLE", f"{SETTINGS_RELPATH} could not be read: {type(exc).__name__}",
-                   f"Make {SETTINGS_RELPATH} a readable UTF-8 file.")
-    return parse_settings(text, yaml.value)
-
-
-def render_settings(settings: Settings) -> str:
-    """The committed form: header comment, purpose line, one key per line (absent keys are omitted)."""
-    if settings.anchor_tracker is not None and settings.anchor_tracker not in TRACKERS:
-        raise ValueError(f"render_settings got tracker {settings.anchor_tracker!r}")  # caller bug
-    if settings.allow_remote_judge is not None and type(settings.allow_remote_judge) is not bool:
-        raise ValueError(f"render_settings got allow_remote_judge {settings.allow_remote_judge!r}")  # caller bug
-    if settings.plan_dir is not None and plan_dir_problem(settings.plan_dir):
-        raise ValueError(f"render_settings got plan_dir {settings.plan_dir!r}")  # caller bug
-    if settings.issue_url_template is not None and issue_url_problem(settings.issue_url_template):
-        raise ValueError(f"render_settings got issue_url_template {settings.issue_url_template!r}")  # caller bug
-    text = SETTINGS_HEADER.format(schema_version=settings.schema_version)
-    if settings.anchor_tracker is not None:
-        text += TRACKER_LINE.format(anchor_tracker=settings.anchor_tracker)
-    if settings.allow_remote_judge is not None:
-        text += REMOTE_JUDGE_LINES.format(value="true" if settings.allow_remote_judge else "false")
-    if settings.plan_dir is not None:
-        text += PLAN_DIR_LINES.format(value=json.dumps(settings.plan_dir, ensure_ascii=False))  # quoted: always a string
-    if settings.reports_dir is not None:
-        text += REPORTS_DIR_LINES.format(value=json.dumps(settings.reports_dir, ensure_ascii=False))
-    if settings.issue_url_template is not None:
-        text += ISSUE_URL_COMMENT + "issue_url_template: " + json.dumps(settings.issue_url_template, ensure_ascii=False) + "\n"
-    return text
-
-
-def write_settings(root: Path, settings: Settings) -> Result[Path, ToolError]:
-    """Write ``root``'s settings file atomically, then read it back through the strict parser."""
-    yaml = _load_yaml()
-    if isinstance(yaml, Err):
-        return yaml
-    path = settings_path(root)
-    text = render_settings(settings)
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(prefix=".settings.", suffix=".tmp", dir=str(path.parent))
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
-                handle.write(text)
-            os.replace(tmp, path)
-        except BaseException:
-            if os.path.exists(tmp):
-                os.unlink(tmp)
-            raise
-    except OSError as exc:
-        return err("SETTINGS.WRITE_FAILED", f"could not write {SETTINGS_RELPATH}: {type(exc).__name__}: {exc}",
-                   f"Check permissions on {path.parent}.")
-    reread = parse_settings(text, yaml.value)
-    if isinstance(reread, Err) or reread.value != settings:
-        raise AssertionError("rendered settings do not round-trip")  # bug, not an expected failure
-    return Ok(path)
 
 
 @dataclass(frozen=True)

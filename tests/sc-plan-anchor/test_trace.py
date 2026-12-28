@@ -101,8 +101,8 @@ class TraceTestCase(JevTestCase):
         return got.value
 
     def assert_nothing_recorded(self):
-        self.assertEqual(self.rows("SELECT * FROM plan_anchor_runs"), [])
-        self.assertEqual(self.rows("SELECT * FROM plan_anchor_results"), [])
+        self.assertEqual(self.rows("SELECT * FROM result_runs"), [])
+        self.assertEqual(self.rows("SELECT * FROM results"), [])
 
 
 class TraceTests(TraceTestCase):

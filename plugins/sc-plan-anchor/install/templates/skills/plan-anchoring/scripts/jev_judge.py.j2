@@ -117,14 +117,16 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from typing import Any, Callable, Mapping, NamedTuple, Optional
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from result import CANCELED_EXIT, Err, Ok, Result, ToolError, canceled_envelope, utf8_stdio  # noqa: E402
+from result import CANCELED_EXIT, Err, JsonArgumentParser, Ok, Result, ToolError, UsageError, canceled_envelope, record_statements, utf8_stdio  # noqa: E402
 try:
     import anchor_store
     import decidr_client
-    from decidr_client import ClientError
+    from decidr_client import ClientError, redact_sensitive
+    from sc_agent.judging import answer_choice, build_state, decide, role_answers
     WORKERS, WORKERS_HELP = decidr_client.BATCH_MAX_WORKERS, f"parallel Jev calls, 1 to {decidr_client.BATCH_MAX_WORKERS}"
     ROOT_HELP = decidr_client.REPO_ROOT_HELP
 except ModuleNotFoundError as exc:  # without the sc-decidr wheel only --help works
@@ -135,8 +137,6 @@ except ModuleNotFoundError as exc:  # without the sc-decidr wheel only --help wo
 
 DEFAULT_MODEL = "jev"
 DEFAULT_THRESHOLD = 0.6
-DEFAULT_MAX_CODE_LINES = 8  # shape: fenced blocks longer than this count toward chars_after_reduction
-CODE_REDACTION_MARKER = "<redacted: {dropped} of {total} code lines are in the plan but were not sent to Jev>"
 NEAR_THRESHOLD_BAND = 0.10         # a confidence this close to the threshold triggers one confirming re-judge (15/50 identical cells moved > 0.10)
 HERE = pathlib.Path(__file__).resolve().parent
 QUESTIONS_DIR = HERE.parent / "assets" / "questions"
@@ -191,7 +191,6 @@ REQUIREMENT_FORM_WARNINGS = (
 )
 
 SAFE_AGENT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
-BEARER_RE = re.compile(r"(?i)(bearer\s+)[^\s\"']+")
 
 
 # --------------------------------------------------------------------------- #
@@ -219,25 +218,8 @@ def jev_failure(what: str, failures: list, total: int, data: dict) -> Err[Client
     return Err(out)
 
 
-def redact_sensitive(value):
-    """Remove the live TypeSafe credential and bearer tokens from every emitted value."""
-    if isinstance(value, dict):
-        return {key: redact_sensitive(item) for key, item in value.items()}
-    if isinstance(value, list):
-        return [redact_sensitive(item) for item in value]
-    if isinstance(value, tuple):
-        return tuple(redact_sensitive(item) for item in value)
-    if not isinstance(value, str):
-        return value
-    text = value
-    api_key = os.environ.get("TYPESAFE_API_KEY", "")
-    if api_key:
-        text = text.replace(api_key, "<redacted>")
-    return BEARER_RE.sub(r"\1<redacted>", text)
-
-
 def emit(obj, fmt: str = "json") -> None:
-    obj = redact_sensitive(decidr_client.json_answers(obj))
+    obj = redact_sensitive(decidr_client.json_answers(decidr_client.bound_depth(obj)))
     if fmt == "json":
         print(json.dumps(obj, indent=2, ensure_ascii=False))
     else:
@@ -254,23 +236,23 @@ def history_event(event: str, **fields) -> dict:
     return ev
 
 
+def parse_json(text: str, what: str, *, action: str = "") -> Result[Any, ClientError]:
+    parsed = decidr_client.strict_loads(text)
+    return Ok(parsed["value"]) if parsed["ok"] else fail("INPUT.MALFORMED", f"{what}: {parsed['error'].message}", action=action)
+
+
 def load_json(path: str, what: str) -> Result[Any, ClientError]:
     if path == "-":
-        raw = sys.stdin.read()
-        try:
-            return Ok(json.loads(raw))
-        except json.JSONDecodeError as exc:
-            return fail("INPUT.MALFORMED", f"{what} on stdin is not valid JSON: {exc}")
+        return parse_json(sys.stdin.read(), f"{what} on stdin is not valid JSON")
     p = pathlib.Path(path) if path else None
     if p is None or not path.strip() or not p.is_file():
         return fail("INPUT.MISSING", f"{what} not found: {path!r}" + (" (not a regular file)" if p is not None and path.strip() and p.exists() else ""),
                     action=f"Pass the path of an existing file for the {what}.")
     try:
-        return Ok(json.loads(p.read_text(encoding="utf-8")))
-    except json.JSONDecodeError as exc:
-        return fail("INPUT.MALFORMED", f"{what} is not valid JSON: {exc}", action=f"Fix the JSON in {path}.")
+        text = p.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as exc:
         return fail("INPUT.MALFORMED", f"{what} could not be read: {exc}", action=f"Check {path} is a readable UTF-8 file.")
+    return parse_json(text, f"{what} is not valid JSON", action=f"Fix the JSON in {path}.")
 
 
 def load_record(path: str) -> Result[dict, ClientError]:
@@ -286,14 +268,14 @@ def load_record(path: str) -> Result[dict, ClientError]:
 def write_text_atomic(path: str, text: str) -> None:
     p = pathlib.Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_name(p.name + ".tmp")
+    tmp = p.with_name(f"{p.name}.{uuid.uuid4().hex}.tmp")
     tmp.write_text(text, encoding="utf-8")
     tmp.replace(p)
 
 
 def save_json(path: str, obj: dict) -> None:
     """Write ``obj`` as JSON, redacted as ``emit`` redacts stdout: no key or bearer token reaches a file."""
-    write_text_atomic(path, json.dumps(redact_sensitive(decidr_client.json_answers(obj)), indent=2, ensure_ascii=False) + "\n")
+    write_text_atomic(path, json.dumps(redact_sensitive(decidr_client.json_answers(decidr_client.bound_depth(obj))), indent=2, ensure_ascii=False) + "\n")
 
 
 def short_date(iso: str) -> str:
@@ -515,26 +497,25 @@ def jaccard(a: set, b: set) -> float:
     return len(a & b) / len(a | b)
 
 
-def best_similarity(statement_a: str, quote_a: str, statement_b: str, quote_b: str) -> tuple:
+def best_similarity(statement_a: str, statement_b: str) -> float:
     """Token Jaccard over testable statements only.
 
     Quotes are immutable provenance, not constraints. One multi-directive quote
     may legitimately produce several distinct atomic anchors, so quote overlap
     must never make those anchors duplicates.
     """
-    del quote_a, quote_b
-    return (jaccard(tokens(statement_a), tokens(statement_b)), "statement", "statement")
+    return jaccard(tokens(statement_a), tokens(statement_b))
 
 
-def similar_anchors(anchors: list, statement: str, quote: str, floor: float = SIMILAR_REPORT_FLOOR) -> list:
-    """Existing proposed/locked/promoted anchors whose statement or quote is similar to the new text, best first."""
+def similar_anchors(anchors: list, statement: str, floor: float = SIMILAR_REPORT_FLOOR) -> list:
+    """Existing proposed/locked/promoted anchors with similar statements, best first."""
     found = []
     for a in anchors:
         if not isinstance(a, dict) or a.get("status") not in ("proposed", "locked", "promoted"):
             continue
-        score, new_field, old_field = best_similarity(statement, quote, a.get("statement") or "", anchor_quote(a))
+        score = best_similarity(statement, a.get("statement") or "")
         if score >= floor:
-            found.append({"id": a.get("id"), "jaccard": round(score, 3), "field": f"{new_field}/{old_field}"})
+            found.append({"id": a.get("id"), "jaccard": round(score, 3), "field": "statement/statement"})
     found.sort(key=lambda s: (-s["jaccard"], str(s["id"])))
     return found
 
@@ -625,7 +606,7 @@ def cmd_add(args) -> Result[dict, ClientError]:
             return refusal(linted.error, "added", path=args.anchors, lint={"warnings": lint_statement(statement, quote, args.source_type)})
         return linted
     warnings = linted.value
-    similar = similar_anchors(anchors, statement, quote)
+    similar = similar_anchors(anchors, statement)
     candidates = [s for s in similar if s["jaccard"] >= DUPLICATE_JACCARD]
     if candidates and not args.allow_similar:
         names = ", ".join(f"{s['id']} (jaccard {s['jaccard']}, {s['field']})" for s in candidates)
@@ -800,10 +781,10 @@ def read_exclusion_lines(path: str) -> Result[list, ClientError]:
         if not line.strip():
             continue
         where = f"{path}:{n}"
-        try:
-            e = json.loads(line)
-        except json.JSONDecodeError as exc:
-            return fail("INPUT.MALFORMED", f"{where}: not a JSON object ({exc.msg})", action="Write one exclusion object per line.")
+        parsed = parse_json(line, f"{where}: not a JSON object", action="Write one exclusion object per line.")
+        if isinstance(parsed, Err):
+            return parsed
+        e = parsed.value
         if not isinstance(e, dict):
             return fail("INPUT.MALFORMED", f"{where}: not a JSON object", action="Write one exclusion object per line.")
         unknown = sorted(set(e) - {"id", "item", "reason", "remove"})
@@ -1201,20 +1182,6 @@ def cmd_compose_item(args) -> Result[dict, ClientError]:
 # plan size and shape (plan gate reduction; the `shape` subcommand)
 # --------------------------------------------------------------------------- #
 FENCE_RE = re.compile(r"^(\s*)(`{3,}|~{3,})")
-SIGNATURE_RES = tuple(re.compile(p) for p in (
-    r"^\s*(pub(\([^)]*\))?\s+)?((async|const|unsafe|default|extern(\s+\"[^\"]*\")?)\s+)*fn\s+\w+",   # Rust fn
-    r"^\s*(pub(\([^)]*\))?\s+)?(struct|enum|union|trait|type|mod)\s+\w+",                       # Rust items
-    r"^\s*(unsafe\s+)?impl\b",
-    r"^\s*(pub(\([^)]*\))?\s+)?(const|static)\s+(mut\s+)?[A-Z_][A-Z0-9_]*\s*:",
-    r"^\s*macro_rules!\s*\w+",
-    r"^\s*(async\s+)?def\s+\w+\s*\(",                                                           # Python
-    r"^\s*class\s+\w+",
-    r"^\s*(export\s+)?(default\s+)?(async\s+)?function\b",                                      # JS / TS
-    r"^\s*(export\s+)?(interface|type)\s+\w+",
-    r"^\s*(function\s+)?[\w-]+\s*\(\)\s*\{",                                                    # shell
-    r"^\s*\[\[?[^\]=]+\]\]?\s*$",                                                                  # TOML / INI table
-    r"^[@\w][\w-]*(\s+[^:=]*)?:(\s|$)(?!=)",                                                      # just recipe header
-))
 BULLET_RE = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+\S")
 TABLE_ROW_RE = re.compile(r"^\s*\|.*\|\s*$")
 TABLE_RULE_RE = re.compile(r"^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$")
@@ -1225,65 +1192,6 @@ REFERENCE_RES = {
     "anc": re.compile(r"\bANC-\d{3,}\b"),
 }
 DUPLICATE_PARAGRAPH_MIN_CHARS = 120
-
-
-def signature_lines(body: list) -> list:
-    """Declaration lines of a code block; a signature whose parentheses are still open continues onto following lines."""
-    keep, i = [], 0
-    while i < len(body):
-        line = body[i]
-        if any(r.match(line) for r in SIGNATURE_RES):
-            keep.append(line)
-            depth = line.count("(") - line.count(")")
-            while depth > 0 and i + 1 < len(body) and len(keep) < len(body):
-                i += 1
-                keep.append(body[i])
-                depth += body[i].count("(") - body[i].count(")")
-        i += 1
-    return keep
-
-
-def fenced_blocks(lines: list):
-    """Yield (open, close, indent, fence) line indexes for each fenced code block in order; close == len(lines) when unterminated."""
-    i = 0
-    while i < len(lines):
-        m = FENCE_RE.match(lines[i])
-        if not m:
-            i += 1
-            continue
-        indent, fence = m.group(1), m.group(2)
-        j = i + 1
-        while j < len(lines) and not (lines[j].strip().startswith(fence[0] * len(fence)) and not lines[j].strip().strip(fence[0])):
-            j += 1
-        yield i, j, indent, fence
-        i = j + 1
-
-
-def reduce_code(text: str, max_lines: int) -> tuple:
-    """Replace each fenced code block longer than max_lines with its signature lines and a redaction marker.
-
-    Returns (text, stats).
-    """
-    lines = text.split("\n")
-    out, stats, prev = [], {"blocks": 0, "lines": 0}, 0
-    for i, j, indent, fence in fenced_blocks(lines):
-        out.extend(lines[prev:i])
-        body = lines[i + 1:j]
-        if len(body) <= max_lines:
-            out.extend(lines[i:j + 1])
-        else:
-            sigs = signature_lines(body)
-            dropped = len(body) - len(sigs)
-            out.append(lines[i])
-            out.extend(sigs)
-            if dropped > 0:
-                out.append(indent + CODE_REDACTION_MARKER.format(dropped=dropped, total=len(body)))
-            out.append(lines[j] if j < len(lines) else indent + fence)
-            stats["blocks"] += 1
-            stats["lines"] += dropped
-        prev = j + 1
-    out.extend(lines[prev:])
-    return "\n".join(out), stats
 
 
 def section_key(heading: str) -> str:
@@ -1319,7 +1227,7 @@ def size_breakdown(text: str) -> dict:
     return {"sections": sections, "code_chars": code, "prose_chars": len(text) - code}
 
 
-def shape_text(text: str, max_code_lines: int = DEFAULT_MAX_CODE_LINES) -> dict:
+def shape_text(text: str) -> dict:
     """Facts about one composed item text, on top of size_breakdown:
     chars per section, code versus prose (chars and lines), fenced blocks, bullets, table rows, references, and the prose
     paragraphs (for cross-bead repetition). Facts for a judgement, never a verdict."""
@@ -1352,10 +1260,9 @@ def shape_text(text: str, max_code_lines: int = DEFAULT_MAX_CODE_LINES) -> dict:
             table_rows += 1
         buf.append(line.strip())
     flush()
-    reduced, code_reduced = reduce_code(text, max_code_lines)
     refs = find_references(text)
     return {
-        "chars": len(text), "chars_after_reduction": len(reduced), "code_reduced": code_reduced,
+        "chars": len(text),
         "sections": {section_key(k): v for k, v in size["sections"].items()},
         "code_chars": size["code_chars"], "prose_chars": size["prose_chars"],
         "code_lines": code_lines, "prose_lines": prose_lines, "fenced_blocks": blocks,
@@ -1393,12 +1300,12 @@ def is_sprint_bead(show: dict, item_id: str, title: str) -> bool:
             or re.search(r"\bsprint\b", title, re.IGNORECASE) is not None)
 
 
-def bead_shape(show: dict, max_code_lines: int) -> Result[dict, ClientError]:
+def bead_shape(show: dict) -> Result[dict, ClientError]:
     built = compose_item_text(show)
     if isinstance(built, Err):
         return built
     composed = built.value
-    shape = shape_text(composed["text"], max_code_lines)
+    shape = shape_text(composed["text"])
     kind = str(show.get("issue_type") or show.get("type") or "")
     sections = shape["sections"]
     return Ok({"id": composed["item_id"], "title": composed["title"], "type": kind or None,
@@ -1407,10 +1314,10 @@ def bead_shape(show: dict, max_code_lines: int) -> Result[dict, ClientError]:
                "design_ratio": round(sections.get("design", 0) / shape["chars"], 2) if shape["chars"] else 0.0, **shape})
 
 
-def shape_beads(beads: list, max_code_lines: int, rec=None) -> Result[dict, ClientError]:
+def shape_beads(beads: list, rec=None) -> Result[dict, ClientError]:
     rows = []
     for b in beads:
-        row = bead_shape(b, max_code_lines)
+        row = bead_shape(b)
         if isinstance(row, Err):
             return row
         rows.append(row.value)
@@ -1425,12 +1332,12 @@ def shape_beads(beads: list, max_code_lines: int, rec=None) -> Result[dict, Clie
     duplicated = [{"paragraph": norm[:80], "chars": len(norm), "beads": ids} for norm, ids in seen.items() if len(ids) >= 2]
     duplicated.sort(key=lambda d: (-len(d["beads"]), -d["chars"], d["paragraph"]))
     totals = {"beads": len(rows), "sprints": sum(1 for r in rows if r["is_sprint"]),
-              "chars": sum(r["chars"] for r in rows), "chars_after_reduction": sum(r["chars_after_reduction"] for r in rows),
+              "chars": sum(r["chars"] for r in rows),
               "code_lines": sum(r["code_lines"] for r in rows), "prose_lines": sum(r["prose_lines"] for r in rows),
               "fenced_blocks": sum(r["fenced_blocks"] for r in rows), "bullets": sum(r["bullets"] for r in rows),
               "table_rows": sum(r["table_rows"] for r in rows), "no_issue_reference": sum(1 for r in rows if r["no_issue_reference"]),
               "duplicated_paragraphs": len(duplicated)}
-    data = {"max_code_lines": max_code_lines, "beads": rows, "duplicated_paragraphs": duplicated, "totals": totals}
+    data = {"beads": rows, "duplicated_paragraphs": duplicated, "totals": totals}
     if rec is not None:
         listed = anchor_list(rec)
         if isinstance(listed, Err):
@@ -1446,15 +1353,14 @@ def shape_beads(beads: list, max_code_lines: int, rec=None) -> Result[dict, Clie
 
 
 def shape_md(data: dict) -> str:
-    lines = ["## Plan shape", "", f"{data['totals']['beads']} bead(s), {data['totals']['sprints']} sprint(s), {data['totals']['chars']} chars "
-             f"({data['totals']['chars_after_reduction']} after code reduction at {data['max_code_lines']} lines), "
+    lines = ["## Plan shape", "", f"{data['totals']['beads']} bead(s), {data['totals']['sprints']} sprint(s), {data['totals']['chars']} chars, "
              f"{data['totals']['no_issue_reference']} without an issue reference, {data['totals']['duplicated_paragraphs']} repeated paragraph(s).", "",
-             "| Bead | Title | Chars | Desc chars | AC chars | Design ratio | After reduction | Code lines | Prose lines | Blocks | Bullets | Table rows | References |",
-             "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"]
+             "| Bead | Title | Chars | Desc chars | AC chars | Design ratio | Code lines | Prose lines | Blocks | Bullets | Table rows | References |",
+             "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"]
     for r in data["beads"]:
         refs = ", ".join(x for kind in ("github", "req", "adr", "anc") for x in r["references"][kind]) or "none"
         lines.append(f"| {r['id']} | {r['title']} | {r['chars']} | {r['description_chars']} | {r['acceptance_chars']} | {r['design_ratio']:.2f} | "
-                     f"{r['chars_after_reduction']} | {r['code_lines']} | {r['prose_lines']} | {r['fenced_blocks']} | {r['bullets']} | {r['table_rows']} | {refs} |")
+                     f"{r['code_lines']} | {r['prose_lines']} | {r['fenced_blocks']} | {r['bullets']} | {r['table_rows']} | {refs} |")
     lines.append("")
     if data["duplicated_paragraphs"]:
         lines += ["### Paragraphs repeated across beads", "", "| Paragraph (first 80 chars) | Chars | Beads |", "| --- | --- | --- |"]
@@ -1468,8 +1374,6 @@ def shape_md(data: dict) -> str:
 
 
 def cmd_shape(args) -> Result[Any, ClientError]:
-    if args.max_code_lines < 1:
-        return fail("VALIDATION.INPUT", f"--max-code-lines must be a positive integer, got {args.max_code_lines}")
     sources = []
     if args.beads:
         d = pathlib.Path(args.beads)
@@ -1493,7 +1397,7 @@ def cmd_shape(args) -> Result[Any, ClientError]:
         if isinstance(loaded, Err):
             return loaded
         rec = loaded.value
-    shaped = shape_beads(beads, args.max_code_lines, rec)
+    shaped = shape_beads(beads, rec)
     if isinstance(shaped, Err):
         return shaped
     data = shaped.value
@@ -1562,10 +1466,10 @@ def load_extra_questions(paths: list, base: dict) -> Result[tuple, ClientError]:
             if not line.strip():
                 continue
             where = f"{path}:{n}"
-            try:
-                q = json.loads(line)
-            except json.JSONDecodeError as e:
-                return fail("INPUT.MALFORMED", f"{where}: not a JSON object ({e.msg})", action="Write one question object per line.")
+            parsed = parse_json(line, f"{where}: not a JSON object", action="Write one question object per line.")
+            if isinstance(parsed, Err):
+                return parsed
+            q = parsed.value
             if not isinstance(q, dict):
                 return fail("INPUT.MALFORMED", f"{where}: not a JSON object", action="Write one question object per line.")
             qid = q.pop("id", None)
@@ -1625,22 +1529,7 @@ def merge_overrides(base: dict, override: dict) -> Result[dict, ClientError]:
     return Ok(merged)
 
 
-def build_state(anchor: dict, item: dict) -> dict:
-    return {
-        "anchor": {
-            "id": anchor["id"],
-            "statement": anchor["statement"],
-            "scope": anchor.get("scope") or "",
-        },
-        "item": {
-            "id": item["id"],
-            "title": item.get("title") or "",
-            "text": item["text"],
-        },
-    }
-
-
-def run_command(args, what: str, project: Optional[str], work: Callable, *, workers: Optional[int] = None,
+def run_command(args, what: str, project: Optional[str], work: Callable, *, workers: Optional[int] = WORKERS,
                 cache: Optional[bool] = None) -> Result[Any, ClientError]:
     """One Run for a command that sends: open it, do ``work(run, record)``, store what it recorded, close it.
 
@@ -1684,39 +1573,61 @@ def anchors_plan(path: str) -> Optional[str]:
     return loaded.value.get("plan") if isinstance(loaded, Ok) else None
 
 
-def call_jev(run, body: dict, cache: Optional[bool] = None) -> Result[dict, ClientError]:
-    """Author the domain request; the generated client owns the wheel boundary."""
-    record = decidr_client.call_result(run, body, cache=cache, abort_on=frozenset({"auth"}))
-    if not record["ok"]:
-        return Err(record["error"])
-    return Ok({"model": record["model_answered"], "answers": record["value"], "usage": record["usage"],
-               "attempts": record["attempts"], "session_id": record["session_id"]})
+def send_cell_jobs(run, bodies: list, cache: Optional[bool] = None) -> list:
+    """One batch, one Result per body in input order; an abort callback may outlive the batch."""
+    holder = [run]
+    class BatchRun:
+        def __getattr__(self, name):
+            return getattr(holder[0], name)
+    try:
+        sent = decidr_client.call_batch_results(BatchRun(), bodies, cache=cache, abort_on=frozenset({"auth"}))
+    finally:
+        holder[0] = None
+    if not sent["ok"]:
+        error = sent["error"]
+        return [Err(ClientError(error.code, error.message, retryable=error.retryable, status=error.status,
+                                action=error.action, retry_after_ms=error.retry_after_ms, attempts=error.attempts,
+                                data=dict(error.data or {}))) for _ in bodies]
+    outcomes = []
+    for body, record in zip(bodies, sent["value"]):
+        item = body["state"].get("item")
+        meta = {"attempts": record["attempts"], "item_chars_sent": len(item["text"]) if item else 0}
+        if record["ok"]:
+            response = {"model": record["model_answered"], "answers": record["value"], "usage": record["usage"],
+                        "attempts": record["attempts"], "session_id": record["session_id"]}
+            outcomes.append(Ok((response, meta)))
+        else:
+            error = record["error"]
+            if error.code not in ABORT_CODES:
+                error.data = dict(error.data or {}, **meta)
+            outcomes.append(Err(error))
+    return outcomes
 
 
-def judge_with_policy(run, body: dict, cache: Optional[bool] = None) -> Result[tuple, ClientError]:
-    """Call the shared transport once."""
-    item = body["state"].get("item")
-    meta = {"attempts": 0, "item_chars_sent": len(item["text"]) if item else 0}
-    answered = call_jev(run, body, cache)
-    if isinstance(answered, Ok):
-        meta["attempts"] = answered.value.get("attempts")
-        return Ok((answered.value, meta))
-    exc = answered.error
-    meta["attempts"] = exc.attempts
-    if exc.retry_after_ms is not None:
-        meta["retry_after_ms"] = exc.retry_after_ms
-    if exc.code in ABORT_CODES:
-        return answered
-    exc.data = dict(exc.data or {}, **meta)
-    return answered
+def send_rounds(run, cells: list, send=send_cell_jobs) -> list:
+    """Advance each cell together; confirmations precede triage and aborts stop later sends."""
+    done, waiting, abort = [None] * len(cells), {}, None
 
+    def advance(index, reply):
+        try:
+            waiting[index] = cells[index].send(reply)
+        except StopIteration as end:
+            waiting.pop(index, None)
+            done[index] = end.value
 
-def answer_choice(ans: dict) -> tuple:
-    """Return (choice, confidence) from the wheel's typed answer."""
-    if hasattr(ans, "noul"):
-        p = float(ans.noul)
-        return ("yes" if p >= 0.5 else "no", abs(p - 0.5) * 2)
-    return (ans.choice, float(ans.confidence))
+    for index, cell in enumerate(cells):
+        advance(index, None)
+    while waiting:
+        turn = [i for i, (_, cache) in waiting.items() if cache is False] or list(waiting)
+        replies = ([Err(abort.error) for _ in turn] if abort else
+                   send(run, [waiting[i][0] for i in turn], waiting[turn[0]][1]))
+        abort = abort or next((reply for reply in replies if isinstance(reply, Err) and
+                               reply.error.code in ABORT_CODES and reply.error.code != CANCELED), None)
+        if abort:
+            replies = [abort if isinstance(reply, Err) and reply.error.code == CANCELED else reply for reply in replies]
+        for index, reply in zip(turn, replies):
+            advance(index, reply)
+    return done
 
 
 def fixture_response(answers: dict, questions: dict) -> Result[dict, ClientError]:
@@ -1725,63 +1636,6 @@ def fixture_response(answers: dict, questions: dict) -> Result[dict, ClientError
     if not checked["ok"]:
         return Err(checked["error"])
     return Ok({"model": "fixture", "answers": checked["value"], "usage": {}})
-
-
-def role_answers(answers: dict, roles: dict) -> dict:
-    """{role: (choice, confidence)} for every role that maps to an answered question."""
-    out = {}
-    for role, qid in (roles or {}).items():
-        if qid and qid in answers:
-            out[role] = answer_choice(answers[qid])
-    return out
-
-
-def decide(answers: dict, roles: dict, threshold: float, kind: str = "directive") -> tuple:
-    """Turn independent Jev answers into one verdict, gating in code (Jev cannot see its own answers).
-
-    directive (and structural at the dev gate): relevance, compliance and conflict all gate, as in the table in
-    references/verdict-gating.md. prohibition: the compliance role is ignored, because the default `addressed`
-    question answers no for every bead that simply refrains (10 of 10 beads in the measured experiments): not_applicable
-    when relevance is no, contradicted when conflict is yes, underspecified when relevance is unclear/low or the
-    conflict answer is not a confident no, else satisfied (the dev gate's evidence role still yields asserted_only).
-    With threshold 0 the result is the verdict by choices alone: the `leaning`.
-    """
-    got = role_answers(answers, roles)
-
-    def get(role):
-        return got.get(role, (None, 0.0))
-
-    rel, rel_c = get("relevance")
-    comp, comp_c = get("compliance")
-    conf, conf_c = get("conflict")
-    evid, evid_c = get("evidence")
-
-    if kind == "prohibition":
-        min_conf = min(rel_c, conf_c)
-        if rel == "no" and rel_c >= threshold:
-            return "not_applicable", min_conf
-        if conf == "yes" and conf_c >= threshold:
-            return "contradicted", min_conf
-        if rel == "unclear" or rel_c < threshold or conf != "no" or conf_c < threshold:
-            return "underspecified", min_conf
-        if roles.get("evidence") and evid == "no" and evid_c >= threshold:
-            return "asserted_only", min_conf
-        return "satisfied", min_conf
-
-    min_conf = min(rel_c, comp_c, conf_c)
-    if rel == "no" and rel_c >= threshold:
-        return "not_applicable", min_conf
-    if conf == "yes" and conf_c >= threshold:
-        return "contradicted", min_conf
-    if rel == "unclear" or rel_c < threshold or comp == "unclear" or comp_c < threshold:
-        return "underspecified", min_conf
-    if comp == "no":
-        return "not_addressed", min_conf
-    if comp == "yes" and conf == "no" and conf_c >= threshold:  # an unsure conflict answer never passes
-        if roles.get("evidence") and evid == "no" and evid_c >= threshold:
-            return "asserted_only", min_conf
-        return "satisfied", min_conf
-    return "underspecified", min_conf
 
 
 def low_questions_of(entry: dict, roles: dict, threshold: float) -> list:
@@ -1920,7 +1774,7 @@ def load_simple_question_set(name: str, required: tuple) -> Result[dict, ClientE
     return Ok(qs)
 
 
-def ask_jev_once(run, body: dict, questions: dict, fixture, fixture_keys: tuple) -> Result[tuple, ClientError]:
+def ask_jev_once(body: dict, questions: dict, fixture, fixture_keys: tuple, cache=None):
     """One request for the item-less subcommands (dedupe, rubric): fixture answers when given, else the live policy.
 
     Returns Ok((validated response, meta)), or Err(ClientError) (FIXTURE.MISSING when the fixture lacks every key).
@@ -1938,7 +1792,7 @@ def ask_jev_once(run, body: dict, questions: dict, fixture, fixture_keys: tuple)
         if isinstance(parsed, Err):
             return parsed
         return Ok((parsed.value, {"attempts": 1}))
-    return judge_with_policy(run, body)
+    return (yield body, cache)
 
 
 def prepare_question_sets(ctx: dict, anchors: list) -> Result[list, ClientError]:
@@ -1968,7 +1822,7 @@ def prepare_question_sets(ctx: dict, anchors: list) -> Result[list, ClientError]
     return Ok(prepared)
 
 
-def _first_answer(ctx: dict, a: dict, qs: dict, body: dict, meta: dict, fixture_key) -> Result[tuple, ClientError]:
+def _first_answer(ctx: dict, a: dict, qs: dict, body: dict, meta: dict, fixture_key):
     """The first answer for one anchor: the fixture entry when a fixture is given, else the live policy. Ok((response, meta))."""
     if ctx["answers_fixture"] is not None:
         fx = ctx["answers_fixture"].get(fixture_key(a)) or ctx["answers_fixture"].get("*")
@@ -1986,7 +1840,7 @@ def _first_answer(ctx: dict, a: dict, qs: dict, body: dict, meta: dict, fixture_
         if isinstance(parsed, Err):
             return parsed
         return Ok((parsed.value, meta))
-    return judge_with_policy(ctx["run"], body)
+    return (yield body, None)
 
 
 def entry_base(a: dict) -> dict:
@@ -2012,7 +1866,7 @@ def excluded_entry(a: dict, exclusion: dict, gate: str) -> dict:
     return entry
 
 
-def ask_triage(ctx: dict, a: dict, qs: dict, deferred: set, item: dict, fixture_key, entry: dict) -> Result[int, ClientError]:
+def ask_triage(ctx: dict, a: dict, qs: dict, deferred: set, item: dict, fixture_key, entry: dict):
     """Ask the triage questions of one failed cell in their own request and record the answers on the cell; never touches the
     verdict. Ok(attempts made); Err only for an ABORT_CODES error or a malformed fixture answer. A call that gets no answer is
     recorded on the cell (triage_error) and costs nothing else."""
@@ -2027,7 +1881,7 @@ def ask_triage(ctx: dict, a: dict, qs: dict, deferred: set, item: dict, fixture_
         entry["triage_questions"] = [k for k in asked if k in entry["answers"]]
         return Ok(0)
     body = {"model": ctx["model"], "state": build_state(a, item), "questions": asked}
-    got = judge_with_policy(ctx["run"], body)
+    got = yield body, None
     if isinstance(got, Err):
         if got.error.code in ABORT_CODES:
             return got
@@ -2040,93 +1894,93 @@ def ask_triage(ctx: dict, a: dict, qs: dict, deferred: set, item: dict, fixture_
     return Ok(meta.get("attempts", 0))
 
 
-def judge_entries(ctx: dict, prepared: list, item: dict, fixture_key) -> Result[tuple, ClientError]:
-    """One Jev request per anchor. Returns Ok((results, requests_out, model_answered)); Err only for an ABORT_CODES error.
-
-    A cell whose Jev call produced no answer gets verdict ``error`` (a failed near-threshold confirmation keeps
-    the first verdict and records ``confirm_error``); ``cell_failures`` lists both, and the caller exits 2.
-    """
-    results, requests_out, model_answered = [], [], None
-    for a, qs, overridden in prepared:
-        deferred = set(qs.get("deferred") or ())
-        body = {"model": ctx["model"], "state": build_state(a, item),
-                "questions": {k: v for k, v in qs["questions"].items() if k not in deferred}}
-        entry = entry_base(a)
-        entry.update({
-            "question_set": {"gate": qs.get("gate", ctx["gate"]), "version": qs.get("version"), "overridden": overridden},
-            # the gate questions' digest: extra questions never change it (they get their own)
-            "questions_sha256": decidr_client.questions_digest({k: v for k, v in qs["questions"].items() if k not in (qs.get("optional") or ())}),
-        })
-        if qs.get("optional"):
-            entry["extra_questions_sha256"] = decidr_client.questions_digest({k: qs["questions"][k] for k in qs["optional"]})
-        if overridden:
-            entry["questions"] = qs["questions"]
-        meta = {"attempts": 0, "item_chars_sent": len(item["text"])}
-        if entry["kind"] == "structural" and ctx["gate"] == "plan":
-            # Jev is not asked: the default compliance question answered no on 9/10 beads for a structural anchor.
-            entry.update({"verdict": "deterministic_only", "answers": None, "min_confidence": None,
-                          "explanation": explain("deterministic_only", 0.0, ctx["gate"])})
-            entry.update(meta)
-            results.append(entry)
-            continue
-        if ctx["dry_run"]:
-            entry.update({"verdict": None, "answers": None, "min_confidence": None, "explanation": "dry run"})
-            requests_out.append(body)
-            entry.update(meta)
-            results.append(entry)
-            continue
-        first = _first_answer(ctx, a, qs, body, meta, fixture_key)
-        if isinstance(first, Ok):
-            resp, meta = first.value
-            model_answered = resp.get("model", model_answered)
-            entry["sessions"] = [(resp["session_id"], "first")] if ctx["live"] else []
-            verdict, min_conf = decide(resp["answers"], qs["roles"], ctx["threshold"], entry["kind"])
-            entry["leaning"] = leaning_of(resp["answers"], qs["roles"], entry["kind"])
-            if ctx["answers_fixture"] is None and ctx.get("confirm", False) and near_threshold(resp["answers"], qs["roles"], ctx["threshold"], entry["kind"]):
-                # Near the threshold a single answer is noise (8/50 identical re-runs flipped): ask once more, require agreement.
-                entry["near_threshold"] = True
-                second = judge_with_policy(ctx["run"], body, cache=False)
-                if isinstance(second, Ok):
-                    resp2, meta2 = second.value
-                    entry["sessions"].append((resp2["session_id"], "confirm"))
-                    sends = meta2.get("attempts")
-                    meta["attempts"] = None if meta["attempts"] is None or sends is None else meta["attempts"] + sends
-                    verdict2, min_conf2 = decide(resp2["answers"], qs["roles"], ctx["threshold"], entry["kind"])
-                    if verdict2 == verdict:
-                        entry["confirmed"] = True
-                    else:
-                        entry.update({"unstable": True, "answers_second": resp2["answers"], "verdict_first": verdict, "verdict_second": verdict2})
-                        verdict, min_conf = "underspecified", min(min_conf, min_conf2)
+def judge_cell(ctx: dict, a: dict, qs: dict, overridden: bool, item: dict, fixture_key):
+    """One anchor cell; Jev asks are yielded so send_rounds can advance independent cells together."""
+    deferred = set(qs.get("deferred") or ())
+    body = {"model": ctx["model"], "state": build_state(a, item),
+            "questions": {k: v for k, v in qs["questions"].items() if k not in deferred}}
+    entry = entry_base(a)
+    # the gate questions' digest: extra questions never change it (they get their own)
+    entry.update({"question_set": {"gate": qs.get("gate", ctx["gate"]), "version": qs.get("version"), "overridden": overridden},
+                  "questions_sha256": decidr_client.questions_digest({k: v for k, v in qs["questions"].items() if k not in (qs.get("optional") or ())})})
+    if qs.get("optional"):
+        entry["extra_questions_sha256"] = decidr_client.questions_digest({k: qs["questions"][k] for k in qs["optional"]})
+    if overridden:
+        entry["questions"] = qs["questions"]
+    meta = {"attempts": 0, "item_chars_sent": len(item["text"])}
+    # Jev is not asked: the default compliance question answered no on 9/10 beads for a structural anchor.
+    if entry["kind"] == "structural" and ctx["gate"] == "plan":
+        entry.update({"verdict": "deterministic_only", "answers": None, "min_confidence": None,
+                      "explanation": explain("deterministic_only", 0.0, ctx["gate"]), **meta})
+        return Ok((entry, [], None))
+    if ctx["dry_run"]:
+        entry.update({"verdict": None, "answers": None, "min_confidence": None, "explanation": "dry run", **meta})
+        return Ok((entry, [body], None))
+    first = yield from _first_answer(ctx, a, qs, body, meta, fixture_key)
+    model_answered = None
+    if isinstance(first, Ok):
+        resp, meta = first.value
+        model_answered = resp.get("model")
+        entry["sessions"] = [(resp["session_id"], "first")] if ctx["live"] else []
+        verdict, min_conf = decide(resp["answers"], qs["roles"], ctx["threshold"], entry["kind"])
+        entry["leaning"] = leaning_of(resp["answers"], qs["roles"], entry["kind"])
+        if ctx["answers_fixture"] is None and ctx.get("confirm", False) and near_threshold(resp["answers"], qs["roles"], ctx["threshold"], entry["kind"]):
+            # Near the threshold a single answer is noise (8/50 identical re-runs flipped): ask once more, require agreement.
+            entry["near_threshold"] = True
+            second = yield body, False
+            if isinstance(second, Ok):
+                resp2, meta2 = second.value
+                entry["sessions"].append((resp2["session_id"], "confirm"))
+                sends = meta2.get("attempts")
+                meta["attempts"] = None if meta["attempts"] is None or sends is None else meta["attempts"] + sends
+                verdict2, min_conf2 = decide(resp2["answers"], qs["roles"], ctx["threshold"], entry["kind"])
+                if verdict2 == verdict:
+                    entry["confirmed"] = True
                 else:
-                    exc2 = second.error
-                    if exc2.code in ABORT_CODES:
-                        return second
-                    sends = exc2.attempts
-                    meta["attempts"] = None if meta["attempts"] is None or sends is None else meta["attempts"] + sends
-                    entry["confirm_error"] = exc2.to_json()["error"]
-            entry.update({"verdict": verdict, "answers": resp["answers"], "min_confidence": round(min_conf, 3),
-                          "explanation": explain(verdict, min_conf, ctx["gate"]), "usage": resp.get("usage")})
-            if verdict == "underspecified":
-                entry["low_questions"] = low_questions_of(entry, qs["roles"], ctx["threshold"])
-            if deferred and verdict in FAILING:
-                triaged = ask_triage(ctx, a, qs, deferred, item, fixture_key, entry)
-                if isinstance(triaged, Err):
-                    return triaged
-                entry["triage_attempts"] = triaged.value  # kept apart from the gate request's attempts
-        else:
-            exc = first.error
-            if exc.code in ABORT_CODES:
-                return first
-            meta = {**meta, **{k: v for k, v in (exc.data or {}).items() if k in {"attempts", "item_chars_sent", "retry_after_ms"}}}
-            error = exc.to_json()["error"]
-            if exc.data:
-                error["data"] = exc.data
-            entry.update({"verdict": "error", "answers": None, "min_confidence": None, "explanation": explain("error", 0.0, ctx["gate"]),
-                          "error": error})
-        entry.update({k: v for k, v in meta.items() if k != "size"})
-        results.append(entry)
-    results.sort(key=lambda r: (SEVERITY.get(r["verdict"] or "error", 99), r["anchor_id"]))
-    return Ok((results, requests_out, model_answered))
+                    entry.update({"unstable": True, "answers_second": resp2["answers"], "verdict_first": verdict, "verdict_second": verdict2})
+                    verdict, min_conf = "underspecified", min(min_conf, min_conf2)
+            elif second.error.code in ABORT_CODES:
+                return second
+            else:
+                exc2 = second.error
+                sends = exc2.attempts
+                meta["attempts"] = None if meta["attempts"] is None or sends is None else meta["attempts"] + sends
+                entry["confirm_error"] = exc2.to_json()["error"]
+        entry.update({"verdict": verdict, "answers": resp["answers"], "min_confidence": round(min_conf, 3),
+                      "explanation": explain(verdict, min_conf, ctx["gate"]), "usage": resp.get("usage")})
+        if verdict == "underspecified":
+            entry["low_questions"] = low_questions_of(entry, qs["roles"], ctx["threshold"])
+        if deferred and verdict in FAILING:
+            triaged = yield from ask_triage(ctx, a, qs, deferred, item, fixture_key, entry)
+            if isinstance(triaged, Err):
+                return triaged
+            entry["triage_attempts"] = triaged.value  # kept apart from the gate request's attempts
+    else:
+        exc = first.error
+        if exc.code in ABORT_CODES:
+            return first
+        meta = {**meta, **{k: v for k, v in (exc.data or {}).items() if k in {"attempts", "item_chars_sent", "retry_after_ms"}}}
+        error = exc.to_json()["error"]
+        if exc.data:
+            error["data"] = exc.data
+        entry.update({"verdict": "error", "answers": None, "min_confidence": None,
+                      "explanation": explain("error", 0.0, ctx["gate"]), "error": error})
+    entry.update({k: v for k, v in meta.items() if k != "size"})
+    return Ok((entry, [], model_answered))
+
+
+def judge_entries(ctx: dict, prepared: list, item: dict, fixture_key, *, items=None, fixture_keys=None) -> Result[tuple, ClientError]:
+    """Advance independent anchor cells in first, confirmation and triage rounds."""
+    items = items if items is not None else [item] * len(prepared)
+    keys = fixture_keys if fixture_keys is not None else [fixture_key] * len(prepared)
+    cells = [judge_cell(ctx, a, qs, overridden, items[i], keys[i]) for i, (a, qs, overridden) in enumerate(prepared)]
+    outcomes = send_rounds(ctx.get("run"), cells)
+    if any(isinstance(outcome, Err) for outcome in outcomes):
+        return next(outcome for outcome in outcomes if isinstance(outcome, Err))
+    results = [outcome.value[0] for outcome in outcomes]
+    requests_out = [body for outcome in outcomes for body in outcome.value[1]]
+    models = [outcome.value[2] for outcome in outcomes if outcome.value[2]]
+    return Ok((results, requests_out, models))
 
 
 def cell_failures(results: list, label=lambda r: r["anchor_id"]) -> list:
@@ -2247,10 +2101,11 @@ def cmd_judge(args) -> Result[dict, ClientError]:
         judged = judge_entries(ctx, prepared, item, lambda a: a["id"])
         if isinstance(judged, Err):
             return judged
-        results, requests_out, model_answered = judged.value
+        results, requests_out, model_answers = judged.value
         results = results + [excluded_entry(a, exclusions[a["id"]], ctx["gate"]) for a in anchors if exclusions[a["id"]] is not None]
         results.sort(key=lambda r: (SEVERITY.get(r["verdict"] or "error", 99), r["anchor_id"]))
-        data = assemble_run(ctx, rec, args.anchors, item, results, requests_out, model_answered, record and record.run_id)
+        data = assemble_run(ctx, rec, args.anchors, item, results, requests_out,
+                            next((m for m in reversed(model_answers) if m), None), record and record.run_id)
         if record is not None:
             record.results = [result_row(r, ctx, item["id"]) for r in results]
             record.summary = {k: data[k] for k in RUN_FACTS}
@@ -2293,6 +2148,7 @@ def cmd_check_fixtures(args) -> Result[dict, ClientError]:
     def work(run, record) -> Result[dict, ClientError]:
         ctx["run"] = run
         checks, runs = [], []
+        fixture_items, fixture_anchors, fixture_question_sets, fixture_keys = [], [], [], []
         for a, qs, overridden in prepared:
             fx = a.get("fixtures") or {}
             for kind in ("pass", "fail"):
@@ -2301,23 +2157,33 @@ def cmd_check_fixtures(args) -> Result[dict, ClientError]:
                         continue
                     item = {"id": f"fixture:{a['id']}:{kind}:{n}", "title": "fixture", "text": sentence.strip(), "source": "fixtures"}
                     key = f"{a['id']}:{kind}:{n}"
-                    judged = judge_entries(ctx, [(a, qs, overridden)], item, lambda _a, key=key: key)
-                    if isinstance(judged, Err):
-                        return judged
-                    results, requests_out, model_answered = judged.value
-                    judged_run = assemble_run(ctx, rec, args.anchors, item, results, requests_out, model_answered, record and record.run_id)
-                    if record is not None:
-                        record.results += [result_row(r, ctx, item["id"]) for r in results]
-                    verdict = results[0]["verdict"]
-                    check = {"anchor_id": a["id"], "kind": kind, "index": n, "sentence": item["text"], "verdict": verdict,
-                             "expected": list(FIXTURE_EXPECTED[kind]),
-                             "expected_ok": (verdict in FIXTURE_EXPECTED[kind]) if not ctx["dry_run"] and verdict != "deterministic_only" else None}
-                    if results[0].get("error"):
-                        check["error"] = results[0]["error"]
-                    if results[0].get("confirm_error"):
-                        check["confirm_error"] = results[0]["confirm_error"]
-                    checks.append(check)
-                    runs.append(judged_run)
+                    fixture_items.append(item)
+                    fixture_anchors.append((a, qs, overridden))
+                    fixture_question_sets.append((kind, n))
+                    fixture_keys.append(key)
+        cells = [judge_cell(ctx, a, qs, overridden, fixture_items[i], lambda _a, key=fixture_keys[i]: key)
+                 for i, (a, qs, overridden) in enumerate(fixture_anchors)]
+        outcomes = send_rounds(run, cells) if ctx["live"] else send_rounds(None, cells)
+        for i, (a, _, _) in enumerate(fixture_anchors):
+            outcome = outcomes[i]
+            if isinstance(outcome, Err):
+                return outcome
+            item = fixture_items[i]
+            result, item_requests, model_answered = outcome.value
+            kind, n = fixture_question_sets[i]
+            judged_run = assemble_run(ctx, rec, args.anchors, item, [result], item_requests, model_answered, record and record.run_id)
+            if record is not None:
+                record.results.append(result_row(result, ctx, item["id"]))
+            verdict = result["verdict"]
+            check = {"anchor_id": a["id"], "kind": kind, "index": n, "sentence": item["text"], "verdict": verdict,
+                     "expected": list(FIXTURE_EXPECTED[kind]),
+                     "expected_ok": (verdict in FIXTURE_EXPECTED[kind]) if not ctx["dry_run"] and verdict != "deterministic_only" else None}
+            if result.get("error"):
+                check["error"] = result["error"]
+            if result.get("confirm_error"):
+                check["confirm_error"] = result["confirm_error"]
+            checks.append(check)
+            runs.append(judged_run)
         if not checks:
             return fail("FIXTURE.NONE", "no fixture sentences recorded on the selected anchors",
                         action="Add fixtures with `update --id ANC-NNN --fixture-pass ... --fixture-fail ...`.")
@@ -2442,9 +2308,10 @@ def cmd_dedupe(args) -> Result[dict, ClientError]:
     pairs = []
     for i, a in enumerate(anchors):
         for b in anchors[i + 1:]:
-            score, fa, fb = best_similarity(a.get("statement") or "", anchor_quote(a), b.get("statement") or "", anchor_quote(b))
+            score = best_similarity(a.get("statement") or "", b.get("statement") or "")
             if score >= threshold:
-                pairs.append({"a": a.get("id"), "b": b.get("id"), "jaccard": round(score, 3), "field_a": fa, "field_b": fb})
+                pairs.append({"a": a.get("id"), "b": b.get("id"), "jaccard": round(score, 3),
+                              "field_a": "statement", "field_b": "statement"})
     pairs.sort(key=lambda p: (-p["jaccard"], str(p["a"]), str(p["b"])))
     loaded = answers_file(args.answers_file, "'<a>|<b>'")
     if isinstance(loaded, Err):
@@ -2463,16 +2330,22 @@ def cmd_dedupe(args) -> Result[dict, ClientError]:
         def work(run, record) -> Result[dict, ClientError]:
             by_id = {a.get("id"): a for a in anchors}
             requests_out, failures = [], []
+            bodies = []
             for pair in pairs:
                 a, b = by_id[pair["a"]], by_id[pair["b"]]
-                body = {"model": args.model, "questions": qs["questions"], "state": {
+                bodies.append({"model": args.model, "questions": qs["questions"], "state": {
                     "a": {"id": a.get("id"), "statement": a.get("statement") or ""},
-                    "b": {"id": b.get("id"), "statement": b.get("statement") or ""}}}
+                    "b": {"id": b.get("id"), "statement": b.get("statement") or ""}}})
+            cells = [ask_jev_once(body, qs["questions"], fixture, (f"{pair['a']}|{pair['b']}", "*"))
+                     for body, pair in zip(bodies, pairs)]
+            outcomes = send_rounds(run, cells) if not dry_run else []
+            for index, pair in enumerate(pairs):
+                body = bodies[index]
                 if dry_run:
                     pair["jev"] = None
                     requests_out.append(body)
                     continue
-                asked = ask_jev_once(run, body, qs["questions"], fixture, (f"{pair['a']}|{pair['b']}", "*"))
+                asked = outcomes[index]
                 if isinstance(asked, Ok):
                     resp, meta = asked.value
                     choice, conf = answer_choice(resp["answers"][DEDUPE_QUESTION])
@@ -2603,22 +2476,22 @@ def rubric_fixture_response(fixture: dict, keys: tuple, index: int, questions: d
     return fixture_response(value, questions)
 
 
-def _rubric_ask(run, body: dict, qs: dict, fixture, cid, index: int) -> Result[tuple, ClientError]:
+def _rubric_ask(body: dict, qs: dict, fixture, cid, index: int):
     """Confirmation `index` for one candidate: the fixture entry when a fixture is given, else one live request. Ok((response, meta))."""
     if fixture is not None:
         response = rubric_fixture_response(fixture, (cid, "*"), index, qs["questions"])
         if isinstance(response, Err):
             return response
         return Ok((response.value, {"attempts": 1}))
-    return ask_jev_once(run, body, qs["questions"], None, (cid, "*"))
+    return (yield from ask_jev_once(body, qs["questions"], None, (cid, "*"), cache=False))
 
 
-def _rubric_judgement(run, body: dict, qs: dict, fixture, cid, threshold: float, lint_errors: list) -> Result[tuple, ClientError]:
+def _rubric_judgement(body: dict, qs: dict, fixture, cid, threshold: float, lint_errors: list):
     """Two confirmations, a third on disagreement, then the outcome. Ok((responses, attempts, outcome))."""
     responses = []
     attempts = 0
     for index in range(2):
-        asked = _rubric_ask(run, body, qs, fixture, cid, index)
+        asked = yield from _rubric_ask(body, qs, fixture, cid, index)
         if isinstance(asked, Err):
             return asked
         response, meta = asked.value
@@ -2628,7 +2501,7 @@ def _rubric_judgement(run, body: dict, qs: dict, fixture, cid, threshold: float,
     first_choices = [answer_choice(responses[0]["answers"][qid])[0] for qid in qs["questions"]]
     second_choices = [answer_choice(responses[1]["answers"][qid])[0] for qid in qs["questions"]]
     if first_choices != second_choices:
-        asked = _rubric_ask(run, body, qs, fixture, cid, 2)
+        asked = yield from _rubric_ask(body, qs, fixture, cid, 2)
         if isinstance(asked, Err):
             return asked
         response, meta = asked.value
@@ -2659,9 +2532,6 @@ def load_rubric_inputs(args) -> Result[tuple, ClientError]:
     if isinstance(root, Err):
         return Err(decidr_client.from_tool_error(root.error))
 
-    def reject_constant(value):
-        raise ValueError(f"non-finite number {value}")
-
     def unique_keys(pairs):
         value = {}
         for key, child in pairs:
@@ -2675,12 +2545,11 @@ def load_rubric_inputs(args) -> Result[tuple, ClientError]:
         if isinstance(path, Err):
             return path
         try:
-            value = json.loads(path.value.read_text(encoding="utf-8"),
-                               parse_constant=reject_constant, object_pairs_hook=unique_keys)
-            # Escaped lone surrogates and overflowing JSON numbers are not
-            # representable in the UTF-8 request, even when the file is ASCII.
-            json.dumps(value, ensure_ascii=False, allow_nan=False).encode("utf-8")
-            return Ok(value)
+            text = path.value.read_text(encoding="utf-8")
+            parsed = parse_json(text, f"{label} is not readable strict UTF-8 JSON")
+            if isinstance(parsed, Err):
+                return parsed
+            return Ok(json.loads(text, object_pairs_hook=unique_keys))
         except (OSError, UnicodeError, ValueError) as exc:
             return fail("INPUT.MALFORMED", f"{label} is not readable strict UTF-8 JSON: {exc}")
 
@@ -2697,10 +2566,7 @@ def load_rubric_inputs(args) -> Result[tuple, ClientError]:
             return Err(decidr_client.from_tool_error(checked.error))
         for question in sealed["questions"].values():
             if (not isinstance(question, dict) or set(question) != {"type", "instructions", "criteria"}
-                    or question["type"] != "choice" or not isinstance(question["instructions"], str)
-                    or not question["instructions"].strip() or not isinstance(question["criteria"], dict)
-                    or set(question["criteria"]) != {"yes", "no", "unclear"}
-                    or any(not isinstance(v, str) or not v.strip() for v in question["criteria"].values())):
+                    or _choice_question_problem(question)):
                 return fail("RUBRIC.QUESTIONS", "rubric requires five choice questions with instructions and yes/no/unclear criteria")
         qs = {"questions": sealed["questions"]}
     if intent_path:
@@ -2736,9 +2602,13 @@ def rubric_entries(args, candidates: list, threshold: float, dry_run: bool, fixt
 
     def work(run, record) -> Result[tuple, ClientError]:
         entries, requests_out, failures = [], [], []
-        for c, body in zip(candidates, bodies):
-            warnings = lint_statement(c["statement"], c["quote"], c.get("source_type") or "ANC")
-            lint_errors = [w for w in warnings if w == LINT_VERBATIM or w in REQUIREMENT_FORM_WARNINGS]
+        checked = [(lint_statement(c["statement"], c["quote"], c.get("source_type") or "ANC"), c) for c in candidates]
+        linted = [(warnings, [w for w in warnings if w == LINT_VERBATIM or w in REQUIREMENT_FORM_WARNINGS]) for warnings, _ in checked]
+        cells = [_rubric_judgement(body, qs, fixture, c["id"], threshold, lint_errors)
+                 for body, (c, (_, lint_errors)) in zip(bodies, zip(candidates, linted))]
+        outcomes = send_rounds(run, cells) if not dry_run else []
+        for index, (c, body) in enumerate(zip(candidates, bodies)):
+            warnings, lint_errors = linted[index]
             entry = {"id": c["id"], "statement": c["statement"], "quote": c["quote"], "scope": c.get("scope") or "",
                      "verdict": None, "failing": list(lint_errors), "answers": None, "lint": {"warnings": warnings, "errors": lint_errors}}
             if explicit_inputs:
@@ -2750,7 +2620,7 @@ def rubric_entries(args, candidates: list, threshold: float, dry_run: bool, fixt
                 requests_out.extend((body, json.loads(json.dumps(body))))
                 entries.append(entry)
                 continue
-            judged = _rubric_judgement(run, body, qs, fixture, c["id"], threshold, lint_errors)
+            judged = outcomes[index]
             if isinstance(judged, Ok):
                 responses, attempts, outcome = judged.value
                 entry["answers"] = responses[0]["answers"]
@@ -3235,10 +3105,10 @@ def read_request_lines(path: str) -> Result[list, ClientError]:
     for n, raw in enumerate(text.splitlines(), start=1):
         if not raw.strip():
             continue
-        try:
-            lines.append(json.loads(raw))
-        except json.JSONDecodeError as exc:
-            return fail("INPUT.MALFORMED", f"request line {n} is not JSON: {exc}", action="Write one JSON object per line.")
+        parsed = parse_json(raw, f"request line {n} is not JSON", action="Write one JSON object per line.")
+        if isinstance(parsed, Err):
+            return parsed
+        lines.append(parsed.value)
     if not lines:
         return fail("INPUT.EMPTY", "the request stream has no lines")
     return Ok(lines)
@@ -3322,7 +3192,7 @@ def run_low_layer(args, lines: list, project: Optional[str]) -> Result[Any, Clie
             return done
         results = done.value
     for result in results:
-        decidr_client.write_stdout_line(decidr_client.encode_result_line(result, redact=redact_sensitive))
+        decidr_client.write_stdout_line(decidr_client.encode_result_line(decidr_client.bound_depth(result), redact=redact_sensitive))
     return Ok(decidr_client.streamed_result(results))
 
 
@@ -3608,16 +3478,6 @@ def trace_provenance(records: list, cells: list, overlap) -> None:
                                for i, st in enumerate(record_statements(r))]
 
 
-def record_statements(r: dict) -> list:
-    """A record's statements as Raptor serves them: its statement list (REQ/NFR), else an ADR's decision as one block."""
-    listed = r["obligations"]["statements"] or []
-    if listed:
-        return [s.get("text", "") if isinstance(s, dict) else str(s) for s in listed]
-    decision = r["raptor"].get("decision")
-    text = decision.get("text") if isinstance(decision, dict) else decision
-    return [text] if text else []
-
-
 def record_text(r: dict) -> str:
     """The record as Raptor serves it, as text: id and title, its statement paragraph (an ADR's context), then each statement."""
     raptor = r["raptor"]
@@ -3671,7 +3531,8 @@ def overlap_summary(overlap: list, records: list) -> dict:
     for o in overlap:
         if o["class"] == "duplicate":
             restated.setdefault(o["partner"], set()).add(o["statement_index"])
-    per_record = {r["id"]: {"statements_restated": len(restated.get(r["id"], ())), "statements_total": len(record_statements(r))}
+    per_record = {r["id"]: {"statements_restated": len(restated.get(r["id"], ())),
+                             "statements_total": len(record_statements(r))}
                   for r in records}
     return {"per_record": per_record,
             "fully_restated": [rid for rid, n in per_record.items() if n["statements_total"] and n["statements_restated"] == n["statements_total"]]}
@@ -3871,6 +3732,22 @@ class TrackerReader:
         return fail("TRACKER.READ", f"{{ tracker }} show {bead_id} --json did not print one bead",
                     action="Check the bead id with `{{ tracker }} show <id>`.")
 
+    def show_many(self, bead_ids: list) -> Result[dict, ClientError]:
+        """Read requested beads in a batch when available, then read missing ids alone."""
+{% if tracker == "br" %}
+        got = self._json(["show", *bead_ids, "--json"], "{{ tracker }} show <items>")
+        found = ({v["id"]: v for v in (got.value if isinstance(got.value, list) else [got.value]) if isinstance(v, dict) and isinstance(v.get("id"), str) and v["id"] in bead_ids} if isinstance(got, Ok) else {})
+{% elif tracker == "bd" %}
+        found = {}
+{% endif %}
+        for bead_id in bead_ids:
+            if bead_id not in found:
+                fallback = self.show(bead_id)
+                if isinstance(fallback, Err):
+                    return fallback
+                found[bead_id] = fallback.value
+        return Ok(found)
+
     def children(self, bead: dict) -> Result[list, ClientError]:
         """Child records with status (closed children carry close_reason)."""
 {% if tracker == "br" %}
@@ -3964,26 +3841,31 @@ def bead_request_lines(args, reader: TrackerReader) -> Result[list, ClientError]
         for child in children.value:
             if not isinstance(child, dict) or child.get("status") == "closed" or not child.get("id"):
                 continue  # a closed candidate was rejected; its record stays in the tracker
-            shown = reader.show(str(child["id"]))
-            if isinstance(shown, Err):
-                return shown
-            cand = bead_candidate(base.value, a, args.gate, shown.value, str(child["id"]))
+            child_id = str(child["id"])
+            candidate = child
+            if not isinstance(child.get("description"), str):
+                shown = reader.show(child_id)
+                if isinstance(shown, Err):
+                    return shown
+                candidate = shown.value
+            cand = bead_candidate(base.value, a, args.gate, candidate, child_id)
             if isinstance(cand, Err):
                 return cand
             candidates.append(cand.value)
     anchor_state = {"id": a["id"], "statement": a.get("statement") or "", "scope": a.get("scope") or "", "kind": anchor_kind(a)}
     lines = []
+    shown_items = reader.show_many(args.item)
+    if isinstance(shown_items, Err):
+        return shown_items
     for item_id in args.item:
-        shown = reader.show(item_id)
-        if isinstance(shown, Err):
-            return shown
+        shown = shown_items.value[item_id]
         children = None
         if args.gate == "dev":
-            listed = reader.children(shown.value)
+            listed = reader.children(shown)
             if isinstance(listed, Err):
                 return listed
             children = listed.value
-        composed = compose_item_text(shown.value, children, list(COMPOSE_FOR[args.gate]))
+        composed = compose_item_text(shown, children, list(COMPOSE_FOR[args.gate]))
         if isinstance(composed, Err):
             return composed
         lines.append({"item": {"id": item_id, "title": composed.value["title"], "text": composed.value["text"]},
@@ -4000,7 +3882,7 @@ def cmd_bead_batch(args) -> Result[Any, ClientError]:
         return lines
     if args.emit:
         for line in lines.value:
-            decidr_client.write_stdout_line(decidr_client.encode_result_line(line, redact=redact_sensitive))
+            decidr_client.write_stdout_line(decidr_client.encode_result_line(decidr_client.bound_depth(line), redact=redact_sensitive))
         return Ok(decidr_client.streamed_result([]))
     return run_low_layer(args, lines.value, anchors_plan(args.anchors))
 
@@ -4777,20 +4659,9 @@ def add_judge_options(parser, with_item: bool) -> None:
     parser.add_argument("--repository-root", default=".", help=ROOT_HELP)
 
 
-class _UsageError(Exception):
-    pass
-
-
-class _JsonArgumentParser(argparse.ArgumentParser):
-    """Usage errors become a VALIDATION.INPUT envelope (exit 2) instead of argparse's text on stderr."""
-
-    def error(self, message):  # argparse hook; never returns
-        raise _UsageError(f"{self.prog}: {message}")
-
-
 def build_parser() -> argparse.ArgumentParser:
-    p = _JsonArgumentParser(prog="jev_judge.py", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    sub = p.add_subparsers(dest="cmd", required=True, parser_class=_JsonArgumentParser)
+    p = JsonArgumentParser(prog="jev_judge.py", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="cmd", required=True, parser_class=JsonArgumentParser)
 
     a = sub.add_parser("add", help="append an anchor record (lints the statement, refuses likely duplicates); data.added")
     a.add_argument("--anchors", required=True)
@@ -4936,7 +4807,6 @@ def build_parser() -> argparse.ArgumentParser:
     sh.add_argument("--children-json", default="", help="output of `{% if tracker == "br" %}br show <child id>... --json{% elif tracker == "bd" %}bd children <id> --json{% endif %}`: every child is shaped")
     sh.add_argument("--show-json", action="append", help="output of `{{ tracker }} show <id> --json`; repeatable")
     sh.add_argument("--anchors", default="", help="anchors.json: report unknown ANC references and anchors no bead references")
-    sh.add_argument("--max-code-lines", type=int, default=DEFAULT_MAX_CODE_LINES, help="chars_after_reduction reduces every fenced block longer than this")
     sh.add_argument("--format", choices=("json", "md"), default="json")
     sh.set_defaults(func=cmd_shape)
 
@@ -5040,7 +4910,7 @@ def _main(argv=None) -> int:
     usage = None
     try:
         args = build_parser().parse_args(argv)
-    except _UsageError as exc:
+    except UsageError as exc:
         usage = str(exc)
     if decidr_client is None:
         missing = ToolError("DEPENDENCY.SC_DECIDR", "the sc-decidr wheel is not installed", "Install sc-decidr for the Python that runs this script.")
@@ -5069,7 +4939,7 @@ def _main(argv=None) -> int:
         cause = next((row for row in failed if (row.get("error") or {}).get("code") != "CANCELED"), failed[0])
         summary = {"success": False, "data": {"unanswered": len(failed), "request_id": cause.get("request_id")},
                    "error": cause.get("error")}
-        sys.stderr.write(json.dumps(redact_sensitive(summary), sort_keys=True) + "\n")  # stdout stays pure result lines
+        sys.stderr.write(json.dumps(redact_sensitive(decidr_client.bound_depth(summary)), sort_keys=True) + "\n")  # stdout stays pure result lines
         return 2
     emit(outcome.value, fmt)
     return 0
