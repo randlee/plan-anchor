@@ -35,10 +35,8 @@ jobs:
       - run: python scripts/install_sc_compose_ci.py
         env:
           GH_TOKEN: ${{ github.token }}
-      - name: Install pinned sc-decidr published wheel
+      - name: Install sc-decidr from PyPI
         run: python scripts/install_sc_decidr_ci.py
-        env:
-          GH_TOKEN: ${{ github.token }}
       # The scripts are rendered for one tracker; the suite runs against each render.
       - name: suite against the br render
         run: python tests/run.py discover -v -s tests/sc-plan-anchor
@@ -65,10 +63,8 @@ jobs:
       - run: python scripts/install_sc_compose_ci.py
         env:
           GH_TOKEN: ${{ github.token }}
-      - name: Install pinned sc-decidr published wheel
+      - name: Install sc-decidr from PyPI
         run: python scripts/install_sc_decidr_ci.py
-        env:
-          GH_TOKEN: ${{ github.token }}
       - name: suite without PyYAML
         run: python tests/run.py discover -v -s tests/sc-plan-anchor
       - name: suite without PyYAML (bd render)
@@ -108,10 +104,8 @@ jobs:
           legacy_python="$RUNNER_TEMP/plan-anchor-legacy/bin/python"
           "$legacy_python" -m pip install "pyyaml>=5.1" "sc-compose==1.8.0"
           echo "PLAN_ANCHOR_LEGACY_PYTHON=$legacy_python" >> "$GITHUB_ENV"
-      - name: Install pinned sc-decidr published wheel
+      - name: Install sc-decidr from PyPI
         run: python scripts/install_sc_decidr_ci.py
-        env:
-          GH_TOKEN: ${{ github.token }}
       - run: python scripts/install_sc_compose_ci.py
         env:
           GH_TOKEN: ${{ github.token }}
