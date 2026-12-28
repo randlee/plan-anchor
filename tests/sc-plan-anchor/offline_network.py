@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import socket
 import sys
+import tempfile
 from urllib.parse import urlsplit
 
 
@@ -72,6 +73,16 @@ def guarded_send(send):
     return call
 
 
+def check_temporary_path(value, label):
+    """Keep the native Run away from operator storage and configuration."""
+    temporary = Path(tempfile.gettempdir()).resolve()
+    if value:
+        path = Path(value)
+        if path.is_absolute() and temporary in path.resolve().parents:
+            return
+    raise NetworkBlocked(f"offline test Run requires {label} in a temporary folder")
+
+
 def guarded_run(native_run):
     class GuardedRun:
         def __init__(self, *args, **kwargs):
@@ -82,6 +93,9 @@ def guarded_run(native_run):
             requested = kwargs.get("base_url")
             if requested is not None and requested != endpoint:
                 refuse(urlsplit(requested).hostname)
+            check_temporary_path(os.environ.get("SC_AGENT_HOME"), "SC_AGENT_HOME")
+            if kwargs.get("config_dir") is not None:
+                check_temporary_path(kwargs["config_dir"], "config_dir")
             kwargs["base_url"] = endpoint
             kwargs["keyring_lookup"] = lambda _name: None
             self._endpoint = endpoint

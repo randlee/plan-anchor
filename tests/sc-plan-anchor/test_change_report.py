@@ -18,6 +18,7 @@ from child_support import run_test_child
 import sys
 import tempfile
 import unittest
+from unittest import mock
 import xml.dom.minidom
 
 from jev_test_support import JevTestCase, core_run  # noqa: E402
@@ -215,9 +216,11 @@ class Project:
     def runner(self, argv, cwd):
         self.calls.append(argv)
         if argv[0] == cr.TRACKER and argv[1] == "show":
-            if argv[2] == "ex-1":
-                return 0, json.dumps([ITEM_NOW]), ""
-            return 1, "", f"issue {argv[2]} not found"
+            items = argv[2:-1]
+            found = [ITEM_NOW for item in items if item == "ex-1"]
+            if found or len(items) > 1:
+                return 0, json.dumps(found), ""
+            return 1, "", f"issue {items[0]} not found"
         if argv[0] == "bd" and argv[1] == "history" and argv[2] == "ex-1":
             return 0, json.dumps([
                 {"CommitDate": "2026-10-09T12:00:00Z", "Issue": ITEM_BEFORE},
@@ -251,6 +254,20 @@ class Project:
 
 @unittest.skipUnless(HAS_GIT and HAS_SC_COMPOSE and HAS_YAML, "needs git, the sc-compose CLI and PyYAML")
 class EndToEndTests(JevTestCase):
+    def test_change_report_uses_finish_order_not_start_order(self):
+        first_finish = f"run-{record_run.count + 1}"
+        last_finish = f"run-{record_run.count + 2}"
+        core_run(last_finish)
+        core_run(first_finish)
+        with mock.patch(__name__ + ".core_run"):
+            record_run("ex-1", False, {"not_addressed": 1})
+            record_run("ex-1", True, {"satisfied": 1})
+        found = cr.load_runs("github.com/acme/widget", "phase-a", "plan", ["ex-1"], guessed=False)
+        self.assertIsInstance(found, cr.Ok)
+        runs = found.value["ex-1"]
+        self.assertEqual([run["run_id"] for run in runs], [first_finish, last_finish])
+        self.assertTrue(cr.score(runs[-1])["pass"])
+
     def test_a_phase_with_runs_in_two_repositories_needs_repo(self):
         project = Project(self)
         record_run("ex-9", True, {"satisfied": 1}, repo="github.com/acme/other")
@@ -336,6 +353,11 @@ class EndToEndTests(JevTestCase):
         if TEST_TRACKER == "bd":
             self.assertIn(["bd", "history", "ex-1", "--json"], project.calls)
         else:
+            self.assertIn(["br", "show", "ex-1", "ex-2", "--json"], project.calls)
+            self.assertIn(["br", "show", "ex-2", "--json"], project.calls)  # missing in the batch falls back per item
+            issue_logs = [c for c in project.calls if c[:2] == ["git", "log"] and ".beads/issues.jsonl" in c]
+            issue_snapshots = [c for c in project.calls if c[:2] == ["git", "show"] and c[2].endswith(":.beads/issues.jsonl")]
+            self.assertEqual((len(issue_logs), len(issue_snapshots)), (1, 1))
             self.assertTrue(any(c[:2] == ["git", "show"] and c[2].endswith(":.beads/issues.jsonl") for c in project.calls))
 
     def test_issue_url_template_links_every_id(self):

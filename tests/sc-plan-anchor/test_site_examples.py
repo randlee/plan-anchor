@@ -5,6 +5,7 @@ answers in inputs/answers.json (replayed on loopback) and renders the report wit
 missing Jev answer fails the build, so a passing build also proves answer coverage.
 """
 import json
+from runpy import run_path
 import os
 from pathlib import Path
 import re
@@ -14,6 +15,7 @@ from child_support import run_test_child
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 EXAMPLE = ROOT / "site" / "examples" / "record-cleanup"
@@ -30,6 +32,22 @@ def build(out: Path, *extra: str, test_name: str) -> Path:
     if proc.returncode != 0:
         raise AssertionError(f"build-examples failed (exit {proc.returncode}):\n{proc.stdout}\n{proc.stderr}")
     return out / "record-cleanup"
+
+
+class AnnouncementIndexTests(unittest.TestCase):
+    def test_formats_a_date_without_platform_specific_flags(self):
+        build_site = run_path(str(ROOT / "scripts" / "build-site.py"))
+        build_announcements = build_site["build_announcements"]
+        with tempfile.TemporaryDirectory() as directory:
+            site = Path(directory)
+            announcements = site / "announcements"
+            announcements.mkdir()
+            (announcements / "release.md").write_text(
+                "# Release\n\n**Released:** December 03, 2026\n", encoding="utf-8")
+            with patch.dict(build_announcements.__globals__, SITE=site):
+                self.assertEqual(build_announcements(), 1)
+            page = (announcements / "index.html").read_text(encoding="utf-8")
+            self.assertIn('<span class="sub">December 3, 2026</span>', page)
 
 
 class RecordCleanupExampleTests(unittest.TestCase):

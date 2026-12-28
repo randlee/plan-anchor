@@ -35,7 +35,7 @@ class RubricInputTests(JevTestCase):
     def test_dry_run_exact_context_seal_and_request_hash(self):
         with tempfile.TemporaryDirectory() as root:
             intent, sealed = self.inputs(root)
-            with env(), mock.patch.object(jj, 'call_jev') as transport:
+            with env(), mock.patch.object(jj.decidr_client, 'call_batch_results') as transport:
                 code, out = run_cli(self.args(root) + ['--dry-run'])
             self.assertEqual(code, 0, out)
             transport.assert_not_called()
@@ -66,7 +66,7 @@ class RubricInputTests(JevTestCase):
             self.assertEqual(transport.bodies[0]['state']['intent'], intent)
             self.assertEqual(transport.bodies[0]['questions'], sealed['questions'])
             fixture = write(root, 'answers.json', {'ANC-001': rubric_answers(observable=('yes', 0.5))})
-            with env(), mock.patch.object(jj, 'call_jev') as transport:
+            with env(), mock.patch.object(jj.decidr_client, 'call_batch_results') as transport:
                 code, out = run_cli(args + ['--answers-file', fixture])
             self.assertEqual((code, out['data']['pass'], out['data']['anchors'][0]['verdict']), (0, False, 'inconclusive'))
             transport.assert_not_called()
@@ -216,7 +216,7 @@ class RubricInputTests(JevTestCase):
                 settings.parent.mkdir(parents=True, exist_ok=True)
                 settings.write_text('schema_version: 1\n' + (f'allow_remote_judge: {value}\n' if value else ''))
                 before = settings.read_bytes()
-                with env(TYPESAFE_API_KEY='sk-test'), mock.patch.object(jj, 'call_jev') as transport:
+                with env(TYPESAFE_API_KEY='sk-test'), mock.patch.object(jj.decidr_client, 'call_batch_results') as transport:
                     code, out = run_cli(self.args(root))
                 self.assertEqual((code, out['error']['code']), (2, expected), out)
                 transport.assert_not_called()

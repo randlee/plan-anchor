@@ -71,7 +71,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 import urllib.parse
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from result import Err, Ok, Result, ToolError, err, run_main  # noqa: E402
+from result import Err, JsonArgumentParser, Ok, Result, ToolError, UsageError, err, record_statements, run_main  # noqa: E402
 
 TRACKER = "{{ tracker }}"
 SKILL_DIR = Path(__file__).resolve().parent.parent
@@ -80,8 +80,12 @@ DRIFT_SCHEMA = "plan-anchoring/drift-review/1"
 REPORT_SCHEMA = "plan-anchoring/change-report/1"
 TRACE_QUESTION_ORDER = ("relates", "serves", "exceeds", "conflicts")
 TRACE_DETAIL = ("exceeds", "conflicts")
-SEVERITIES = ("material", "minor")
-FINDING_STATUSES = ("open", "fixed", "reverted", "owner_decision")
+DRIFT_REVIEW_SCHEMA = json.loads((SKILL_DIR / "assets" / "schemas" / "drift-review.schema.json").read_text(encoding="utf-8"))
+DRIFT_PROPERTIES = DRIFT_REVIEW_SCHEMA["properties"]
+DRIFT_ROW_PROPERTIES = {key: value["items"]["properties"] for key, value in DRIFT_PROPERTIES.items()
+                        if isinstance(value, dict) and value.get("type") == "array"}
+SEVERITIES = tuple(DRIFT_ROW_PROPERTIES["findings"]["severity"]["enum"])
+FINDING_STATUSES = tuple(DRIFT_ROW_PROPERTIES["findings"]["status"]["enum"])
 ANCHOR_FIELDS = ("statement", "scope", "status", "kind", "quote", "deterministic_check")
 ITEM_FIELDS = ("title", "description", "acceptance_criteria", "design")
 ERROR_EXIT = 2
@@ -193,18 +197,14 @@ def drift_problems(doc: Any) -> List[str]:
     if not isinstance(doc, dict):
         return ["the drift review must be a JSON object"]
     problems = []
-    known = {"schema", "reviewed_at", "compared", "findings", "acceptable_choices", "confirmations", "not_reviewed"}
+    known = set(DRIFT_PROPERTIES)
     problems += [f"unknown top-level key {k!r}" for k in sorted(set(doc) - known)]
     if doc.get("schema") != DRIFT_SCHEMA:
         problems.append(f"schema must be {DRIFT_SCHEMA!r}")
     for key in ("reviewed_at", "compared", "not_reviewed"):
         if key in doc and not isinstance(doc[key], str):
             problems.append(f"{key} must be a string")
-    shapes = {
-        "findings": ("id", "severity", "location", "what_changed", "authority", "suggested_fix", "status", "fix_note"),
-        "acceptable_choices": ("location", "note"),
-        "confirmations": ("area", "note"),
-    }
+    shapes = {key: tuple(properties) for key, properties in DRIFT_ROW_PROPERTIES.items()}
     for key, fields in shapes.items():
         rows = doc.get(key)
         if not isinstance(rows, list):
@@ -458,6 +458,29 @@ def _show(item: str, root: Path, run: Runner) -> Optional[dict]:
         return None
     doc = doc[0] if isinstance(doc, list) and doc else doc
     return doc if isinstance(doc, dict) and doc.get("id") == item else None
+
+
+def show_current_items(items: Sequence[str], root: Path, run: Runner) -> Dict[str, dict]:
+    """Current {% if tracker == "br" %}br items from one call; empty when it fails{% else %}items are empty{% endif %}; item_text then reads each item alone."""
+    if not items:
+        return {}
+{% if tracker == "br" %}
+    code, out, _ = run([TRACKER, "show", *items, "--json"], root)
+    if code != 0:
+        return {}
+    try:
+        values = json.loads(out)
+    except json.JSONDecodeError:
+        return {}
+    if isinstance(values, dict):
+        values = [values]
+    if not isinstance(values, list):
+        return {}
+    return {value["id"]: value for value in values
+            if isinstance(value, dict) and isinstance(value.get("id"), str) and value["id"] in items}
+{% else %}
+    return {}
+{% endif %}
 {% if tracker == "bd" %}
 
 def tracker_before(item: str, at: Optional[datetime.datetime], root: Path, run: Runner) -> Optional[dict]:
@@ -516,10 +539,10 @@ def file_before(path: Path, at: Optional[datetime.datetime], root: Path, run: Ru
     return out if code == 0 else None
 
 
-def item_text(item: str, first: dict, root: Path, run: Runner) -> dict:
+def item_text(item: str, first: dict, root: Path, run: Runner, current_items: Optional[Dict[str, dict]] = None) -> dict:
     """Before and now for each changed item field, and where the text came from."""
     at = when(first.get("created_at"))
-    now = _show(item, root, run)
+    now = (current_items or {}).get(item) or _show(item, root, run)
     if now is not None:
         before = tracker_before(item, at, root, run)
         if before is None:
@@ -549,9 +572,23 @@ def item_text(item: str, first: dict, root: Path, run: Runner) -> dict:
     return {"source": source, "fields": fields, "note": ""}
 
 
-def item_unit(item: str, runs: List[dict], root: Path, run: Runner, template: Optional[str]) -> dict:
+def cached_tracker_history(run: Runner) -> Runner:
+    """Read each command at most once during a report."""
+    cached = {}
+
+    def read(argv: List[str], cwd: Path) -> Tuple[int, str, str]:
+        key = (str(cwd), tuple(argv))
+        if key not in cached:
+            cached[key] = run(argv, cwd)
+        return cached[key]
+
+    return read
+
+
+def item_unit(item: str, runs: List[dict], root: Path, run: Runner, template: Optional[str],
+              current_items: Optional[Dict[str, dict]] = None) -> dict:
     first, last = score(runs[0]), score(runs[-1])
-    text = item_text(item, runs[0], root, run)
+    text = item_text(item, runs[0], root, run, current_items)
     title = text.get("title") or str((runs[-1].get("item") or {}).get("title") or "") or item
     before_excluded = {x["anchor_id"] for x in first["excluded"]}
     return {
@@ -730,15 +767,6 @@ def field_blocks(obj: dict, fields: Sequence[tuple], keep: Optional[set] = None)
     return out
 
 
-def statements(record: dict) -> List[str]:
-    """The record's obligation statements as Raptor serves them, the modal written as in the text (MUST, MUST NOT)."""
-    out = []
-    for x in (record.get("obligations") or {}).get("statements") or []:
-        modal, text = (MODALS.get(x.get("modal"), str(x.get("modal") or "")), str(x.get("text") or "")) if isinstance(x, dict) else ("", str(x))
-        out.append(text if not modal or modal in text else f"{modal} {text}")
-    return out
-
-
 def short_repo(record: dict) -> str:
     return str(record.get("repository", "")).replace("urn:raptor:repo:", "")
 
@@ -749,7 +777,7 @@ def _dump(value: Any) -> str:
 
 def trace_record_vars(record: dict, keep: Optional[set] = None) -> dict:
     raptor = record.get("raptor") or {}
-    blocks = field_blocks(dict(raptor, statements=statements(record)), RECORD_FIELDS, keep)
+    blocks = field_blocks(dict(raptor, statements=record_statements(record, MODALS)), RECORD_FIELDS, keep)
     blocks += [{"heading": "Raptor import problems", "items": [f"line {d.get('line', '')}: {d.get('message', '')}" for d in record["diagnostics"]],
                 "list": True}] if record.get("diagnostics") else []
     meta = [record.get("kind"), short_repo(record), raptor.get("status"), raptor.get("version") and f"version {raptor['version']}"]
@@ -836,7 +864,7 @@ def numbers(ns: Sequence[int]) -> str:
 
 
 def trace_cell_vars(c: dict, anchor: dict, record: dict, props: Sequence[int] = ()) -> dict:
-    note, cls, stm = c.get("annotation") or {}, c["class"], statements(record)
+    note, cls, stm = c.get("annotation") or {}, c["class"], record_statements(record, MODALS)
     blocks = [{"items": [f"Proposals: {numbers(props)}"]}] if props else []
     if cls in TRACE_DETAIL:
         what = ("Reviewer disputes Jev: " if note.get("jev_disputed") else "") + note.get("what", "")
@@ -911,20 +939,12 @@ def _norm(text: Any) -> str:
     return " ".join(str(text or "").split())
 
 
-def counted_statements(record: dict) -> List[str]:
-    """What a record's statement count counts, as the overlap step does: its statements, else an ADR's decision as one."""
-    listed = [x.get("text", "") if isinstance(x, dict) else str(x) for x in (record.get("obligations") or {}).get("statements") or []]
-    if listed:
-        return listed
-    decision = (record.get("raptor") or {}).get("decision")
-    text = decision.get("text") if isinstance(decision, dict) else decision
-    return [text] if text else []
-
-
 def statement_index(record: dict, text: str) -> Optional[int]:
     """Index of the record statement ``text`` quotes: the raw text or as the report shows it (modal written out)."""
     want = _norm(text)
-    for i, (raw, shown) in enumerate(zip(counted_statements(record), statements(record) or counted_statements(record))):
+    raw_statements = record_statements(record)
+    shown_statements = record_statements(record, MODALS)
+    for i, (raw, shown) in enumerate(zip(raw_statements, shown_statements or raw_statements)):
         if want in (_norm(raw), _norm(shown)):
             return i
     return None
@@ -963,7 +983,7 @@ def proposal_problems(doc: Any, records: Dict[str, dict], no_relation: set, owne
                                                 and _str_list(x.get("cells", [])) and _str_list(x.get("duplicates", []))
                                                 and ("into" not in x or _panel(x["into"], count)) for x in dropped):
         out.append("dropped must be a list of {title, correlation_id, reason, cells, duplicates, into (optional proposal number)}")
-    statement_texts = [_norm(x) for r in records.values() for x in counted_statements(r) + statements(r)] + [_norm(x) for x in anchor_texts]
+    statement_texts = [_norm(x) for r in records.values() for x in record_statements(r) + record_statements(r, MODALS)] + [_norm(x) for x in anchor_texts]
     approvals = doc.get("approvals")
     if approvals is not None:
         decisions = approvals.get("decisions") if isinstance(approvals, dict) else None
@@ -1185,7 +1205,7 @@ def proposal_effect(proposals: List[dict], t: dict, records: Dict[str, dict]) ->
                 cut.setdefault(rid, set()).add(i)
         cells_keys |= set(p.get("cells", []))
         dup_keys |= set(p.get("duplicates", []))
-    counts = {rid: len(counted_statements(r)) for rid, r in records.items()}
+    counts = {rid: len(record_statements(r)) for rid, r in records.items()}
     deleted |= {rid for rid, gone in cut.items() if counts[rid] and len(gone) >= counts[rid]}  # a record left empty is deleted
     after = sum(n - len(cut.get(rid, ())) for rid, n in counts.items() if rid not in deleted)
     dups = [o for o in t.get("overlap") or [] if o.get("class") == "duplicate"]
@@ -1238,7 +1258,7 @@ def proposal_vars(n: int, p: dict, t: dict, records: Dict[str, dict], xref: Sequ
     for c in p.get("changes", []):
         rid, before, after = c["record"], c.get("before"), c.get("after")
         if before is None:
-            changes.append(f"Delete record {rid} ({len(counted_statements(records[rid]))} statements).")
+            changes.append(f"Delete record {rid} ({len(record_statements(records[rid]))} statements).")
         elif after is None:
             changes.append(f"Delete from {rid}: “{_norm(before)}”")
         elif is_cut(before, after, set(records)):
@@ -1575,7 +1595,7 @@ def index_statements(doc: Any) -> Dict[str, List[Tuple[str, str]]]:
     out = {}
     for r in (doc.get("requirements") or []) if isinstance(doc, dict) else []:
         listed = (r.get("requirement_statement") or {}).get("statements") or []
-        out[r["id"]] = [(_norm(x.get("text")), _norm(statements({"obligations": {"statements": [x]}})[0])) for x in listed if isinstance(x, dict)]
+        out[r["id"]] = [(_norm(x.get("text")), _norm(record_statements({"obligations": {"statements": [x]}}, MODALS)[0])) for x in listed if isinstance(x, dict)]
     for r in (doc.get("decisions") or []) if isinstance(doc, dict) else []:
         d = r.get("decision")
         text = _norm(d.get("text") if isinstance(d, dict) else d)
@@ -1733,7 +1753,10 @@ def build(args: argparse.Namespace, run: Runner = run_command) -> Result[dict, T
     old, new = by_id(old_doc.value), by_id(now_doc.value)
     anchor_units = [anchor_unit(a, old.get(a, {}), new.get(a, {}), checks.value, tuning.value, template.value)
                     for a in select_anchors(old, new)]
-    items = [item_unit(i, runs.value[i], root.value, run, template.value) for i in sorted(runs.value, key=natural)]
+    history = cached_tracker_history(run)
+    item_ids = sorted(runs.value, key=natural)
+    current = show_current_items(item_ids, root.value, history)
+    items = [item_unit(i, runs.value[i], root.value, history, template.value, current) for i in item_ids]
     warnings += [f"{u['id']}: {u['text_note']}" for u in items if u["text_note"]]
 
     panels_dir = out / args.name
@@ -1836,17 +1859,8 @@ def build(args: argparse.Namespace, run: Runner = run_command) -> Result[dict, T
 # ---------------------------------------------------------------- CLI
 
 
-class _UsageError(Exception):
-    pass
-
-
-class _JsonArgumentParser(argparse.ArgumentParser):
-    def error(self, message):  # argparse hook; never returns
-        raise _UsageError(f"{self.prog}: {message}")
-
-
 def _parser() -> argparse.ArgumentParser:
-    p = _JsonArgumentParser(prog="change_report.py", description=__doc__,
+    p = JsonArgumentParser(prog="change_report.py", description=__doc__,
                             formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--anchors", default="", help="anchors.json now (required unless --trace)")
     p.add_argument("--baseline-rev", default="", help="git revision holding anchors.json before the round (required unless --trace)")
@@ -1890,7 +1904,7 @@ def _print(envelope: dict) -> None:
 def main(argv: Optional[list] = None, run: Runner = run_command) -> int:
     try:
         args = _parser().parse_args(argv)
-    except _UsageError as exc:
+    except UsageError as exc:
         _print({"success": False, "data": None, "error": ToolError(
             "VALIDATION.INPUT", str(exc), "Run 'change_report.py --help' for the accepted arguments.").to_json()})
         return ERROR_EXIT

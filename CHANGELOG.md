@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.18.1 — 2026-12-27
+
+- Send plan-anchor judge, fixture, dedupe, and rubric requests in bounded batches.
+
+## 0.18.0 — 2026-12-27
+
+- Use sc-decidr 0.6.4 shared judging and common result tables. Existing 0.17.1 runs are copied from plan-anchor-specific tables into the common tables when opened; the old tables stay, and older installs do not see new runs.
+- Use the shared client for JSON validation, depth limits and secret redaction. NaN, over-deep JSON and lone surrogates are refused. Malformed exclusion and extra-question lines now report the shared parser’s error text, with line and column details.
+
+## 0.17.3 — 2026-12-27
+
+- Remove unused script code and consolidate tracker, CLI, and record helpers.
+- Shape reports no longer reduce fenced code or report reduction size.
+
+## 0.17.2 — 2026-12-27
+
+- Share settings validation between the installer and the installed script, report errors from every rendering stage, and render announcement dates on Windows.
+
 ## 0.17.1 — 2026-12-26
 
 - Update the installed guide to show how to install sc-decidr 0.6.3 or later, below 0.7, from PyPI.

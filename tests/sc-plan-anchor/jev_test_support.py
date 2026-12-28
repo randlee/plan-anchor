@@ -39,7 +39,7 @@ class Loopback:
     """A model server on 127.0.0.1: answers with ``answer`` and keeps every request body it receives."""
 
     def __init__(self):
-        self.answer, self.received, self.server, self.thread = None, [], None, None
+        self.answer, self.received, self.server, self.thread, self.respond = None, [], None, None, None
 
     def start(self):
         loopback = self
@@ -49,9 +49,12 @@ class Loopback:
                 pass
 
             def do_POST(self):
-                loopback.received.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
-                encoded = json.dumps(loopback.answer).encode()
-                self.send_response(200)
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                with loopback.lock:
+                    loopback.received.append(body)
+                status, payload = loopback.respond(body) if loopback.respond else (200, loopback.answer)
+                encoded = json.dumps(payload).encode()
+                self.send_response(status)
                 self.send_header("Content-Length", str(len(encoded)))
                 self.end_headers()
                 self.wfile.write(encoded)
@@ -59,6 +62,7 @@ class Loopback:
         with mock.patch("socket.getfqdn", return_value="localhost"):
             self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.server.daemon_threads = True
+        self.lock = threading.Lock()
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
 
@@ -123,7 +127,7 @@ class LoopbackRun:
 
 
 def test_environment(home):
-    system = {key: os.environ[key] for key in ("SYSTEMROOT", "TEMP", "TMP") if key in os.environ}
+    system = {key: os.environ[key] for key in ("SYSTEMROOT", "TEMP", "TMP", "TMPDIR") if key in os.environ}
     return {**system, "PATH": os.environ["PATH"], "HOME": str(home), "USERPROFILE": str(home),
             "SC_AGENT_HOME": str(Path(home) / "sc-agent"), "FAKE_KEY": "loopback",
             "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
@@ -143,7 +147,7 @@ class JevTestCase(unittest.TestCase):
         guard.__enter__()
         self.addCleanup(guard.__exit__, None, None, None)
         write(self.home / "sc-agent", "sc-agent.json", LOOPBACK.config())
-        LOOPBACK.answer, LOOPBACK.received[:], LoopbackRun.options[:] = None, [], []
+        LOOPBACK.answer, LOOPBACK.received[:], LOOPBACK.respond, LoopbackRun.options[:] = None, [], None, []
         for patcher in (mock.patch.dict(os.environ, test_environment(self.home), clear=True),
                         mock.patch.object(decidr, "Run", LoopbackRun),
                         mock.patch.object(jj.decidr_client, "_logger_handle", None)):
