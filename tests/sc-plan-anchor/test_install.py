@@ -1228,6 +1228,10 @@ class HistoryMigrationTests(unittest.TestCase):
         # ADR-PA-0014: the gates take the caller's sprint text; plan_source.py is no longer shipped.
         self.assertIn(".claude/skills/plan-anchoring/scripts/plan_source.py", data["plan"]["remove"])
         self.assertIn(".claude/skills/plan-anchoring/references/plan-source-contract.md", data["plan"]["remove"])
+        self.assertIn(
+            ".claude/skills/plan-anchoring/assets/schemas/agent-runner-attestation.schema.json",
+            data["plan"]["remove"],
+        )
 
     def test_migrate_0_6_1(self):
         data = self.migrate("0.6.1")

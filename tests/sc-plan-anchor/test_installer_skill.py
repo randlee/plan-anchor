@@ -496,11 +496,13 @@ class UpgradeFromMarketplaceReleaseTests(Scratch):
         self.assertEqual((old["version"], old["tracker"]), ("0.7.3", "br"))
         lock_path = repo.path(inst.LOCK_RELPATH)
         lock = json.loads(lock_path.read_text(encoding="utf-8"))
-        # 0.8.0 retires none of 0.7.3's files, so one is planted as the lock would record it.
-        retired = ".codex/skills/plan-anchoring/references/retired-reference.md"
-        repo.path(retired).write_bytes(b"shipped by an older release\n")
-        lock["files"][retired] = sha(b"shipped by an older release\n")
-        lock_path.write_text(json.dumps(lock), encoding="utf-8")
+        retired = [
+            ".claude/skills/plan-anchoring/assets/schemas/agent-runner-attestation.schema.json",
+            ".codex/skills/plan-anchoring/assets/schemas/agent-runner-attestation.schema.json",
+        ]
+        for path in retired:
+            self.assertIn(path, lock["files"])
+            self.assertTrue(repo.path(path).is_file())
         with fake_home(self.tmp / "nohome"):
             code, out = call_main(["--dest", str(repo.root), "--status"])
         self.assertEqual((out["data"]["state"], out["data"]["message"]), ("older", f"installed 0.7.3, installer {VERSION}"))
@@ -509,15 +511,17 @@ class UpgradeFromMarketplaceReleaseTests(Scratch):
                                     which=fake_which, run=FakeRun()))
         self.assertEqual((data["previous_version"], data["version"], data["tracker_origin"]), ("0.7.3", VERSION, "settings"))
         self.assertEqual(data["targets"], ["claude", "codex"])  # every locked target is upgraded
-        self.assertEqual(data["plan"]["remove"], [retired])
-        self.assertFalse(repo.path(retired).exists())
+        self.assertEqual(data["plan"]["remove"], retired)
+        for path in retired:
+            self.assertFalse(repo.path(path).exists())
         self.assertEqual(data["plan"]["backup"], [])
         for target in ("claude", "codex"):
             self.assertIn(f".{target}/skills/plan-anchoring/registry.yaml", data["plan"]["create"])
             self.assertIn(f".{target}/skills/plan-anchoring/scripts/plan_anchor_paths.py", data["plan"]["create"])
         new_lock = json.loads(lock_path.read_text(encoding="utf-8"))
         self.assertEqual(new_lock["version"], VERSION)
-        self.assertNotIn(retired, new_lock["files"])
+        for path in retired:
+            self.assertNotIn(path, new_lock["files"])
         for key, digest in new_lock["files"].items():
             self.assertEqual(sha(repo.path(key).read_bytes()), digest, key)
         rerun = self.ok(inst.install(inst.Options(dest=repo.root, tracker=None, targets=["claude"]),
