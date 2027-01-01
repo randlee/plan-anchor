@@ -5,7 +5,6 @@ import re
 import shutil
 import tempfile
 import unittest
-from unittest import mock
 
 from child_support import run_test_child
 from layout_support import SCRIPTS
@@ -177,32 +176,6 @@ class RunnerContractTests(unittest.TestCase):
             unknown = dict(request)
             unknown["extra"] = True
             self.failure(self.contract.validate_request(unknown))
-
-    def test_attestation_is_redacted_and_atomic_failures_are_typed(self):
-        with tempfile.TemporaryDirectory() as td:
-            root = Path(td) / "plugin"
-            self.plugin(root)
-            runtime = self.ok(self.contract.resolve_agent(root, "codex", "anchor-plan-review"))
-            attestation = self.ok(self.contract.build_attestation(
-                runtime,
-                "plan_review",
-                "phase-a:A1",
-                started_at_ms=10,
-                finished_at_ms=25,
-                outcome="timeout",
-                source_sha256="a" * 64,
-                error_code="DECIDR.NETWORK",
-            ))
-            rendered = json.dumps(attestation)
-            self.assertNotIn("sk-canary", rendered)
-            self.assertNotIn("Authorization", rendered)
-            destination = Path(td) / "runs" / "attestation.json"
-            self.ok(self.contract.atomic_write_json(destination, attestation))
-            self.assertEqual(json.loads(destination.read_text(encoding="utf-8")), attestation)
-            with mock.patch.object(self.contract.os, "replace", side_effect=OSError("canary secret")):
-                caught = self.failure(self.contract.atomic_write_json(destination, attestation))
-            self.assertEqual(caught.code, "ATTESTATION.WRITE")
-            self.assertNotIn("canary", caught.message)
 
     def test_sc_compose_invocation_has_one_valid_fenced_request(self):
         binary = shutil.which("sc-compose")

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.18.2 — 2027-01-01
+
+- Remove the unused agent-run attestation functions, schema and instructions. An upgrade deletes the installed schema.
+
 ## 0.18.1 — 2026-12-27
 
 - Send plan-anchor judge, fixture, dedupe, and rubric requests in bounded batches.
