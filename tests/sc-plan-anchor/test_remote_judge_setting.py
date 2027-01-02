@@ -44,7 +44,7 @@ HEADER = ("# .sc/plan-anchor/settings.yaml\n"
           "schema_version: 1\n")
 REMOTE_COMMENT = "# allow_remote_judge: may plan text be sent to TypeSafe (Jev) for judging? Only the user decides it.\n"
 ABSENT_ACTION = ("Ask the user once whether this text may be sent to TypeSafe (Jev), record the answer with "
-                 "`python3 scripts/plan_anchor_settings.py set allow_remote_judge true|false`, and commit "
+                 "`uv run --script scripts/plan_anchor_settings.py set allow_remote_judge true|false`, and commit "
                  ".sc/plan-anchor/settings.yaml. Never infer consent from prior runs. "
                  "Use --dry-run to inspect the request instead.")
 AGENT_RULE = ("Never write `allow_remote_judge`; only the user decides it. "

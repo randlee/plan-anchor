@@ -214,6 +214,10 @@ SC_DECIDR_SPEC = "sc-decidr==0.6.5"
 SC_DECIDR_VERSION = "0.6.5"
 CLIENT = "scripts/decidr_client.py"   # rendered from the installed sc-decidr wheel's template, never committed here
 CLIENT_NAME = "plan-anchor"
+CLIENT_REMOTE_JUDGE_SET = ('REMOTE_JUDGE_SET = "python3 scripts/plan_anchor_settings.py set '
+                           'allow_remote_judge true|false"')
+CLIENT_REMOTE_JUDGE_SET_UV = ('REMOTE_JUDGE_SET = "uv run --script scripts/plan_anchor_settings.py set '
+                              'allow_remote_judge true|false"')
 IGNORED = frozenset({"__pycache__", ".DS_Store"})
 ERROR_EXIT = 2
 NO_DATA_MIGRATION = (
@@ -402,6 +406,14 @@ def render_template(sc_compose: Any, template: Path, tracker: str, version: str)
     return Ok(text)
 
 
+def patch_client_remote_judge_command(text: str) -> Result[str, ToolError]:
+    """Give the wheel-rendered consent hint the same uv invocation as installed scripts."""
+    if text.count(CLIENT_REMOTE_JUDGE_SET) != 1:
+        return err("RENDER.FAILED", "the sc-decidr client is missing its expected REMOTE_JUDGE_SET constant",
+                   "Update the client patch when sc-decidr changes its consumer.py.j2 template.")
+    return Ok(text.replace(CLIENT_REMOTE_JUDGE_SET, CLIENT_REMOTE_JUDGE_SET_UV, 1))
+
+
 class Renderer:
     """Renders and caches the installed bytes of one package and version."""
 
@@ -420,7 +432,13 @@ class Renderer:
             out = render_template(self.sc_compose, template, tracker, self.package.version)
             if isinstance(out, Err):
                 return out
-            self._cache[key] = out.value
+            text = out.value
+            if template == client_template():
+                patched = patch_client_remote_judge_command(text)
+                if isinstance(patched, Err):
+                    return patched
+                text = patched.value
+            self._cache[key] = text
         return Ok(self._cache[key])
 
     def skill_source(self, rel: str, target: str) -> Path:

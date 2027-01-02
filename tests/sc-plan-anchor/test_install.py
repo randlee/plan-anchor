@@ -33,6 +33,21 @@ GENERATOR = ROOT / "scripts" / "gen_install_data.py"
 VERSION = json.loads((PLUGIN / "plugin.json").read_text(encoding="utf-8"))["version"]
 REQUIRE = os.environ.get("PLAN_ANCHOR_REQUIRE_SC_COMPOSE") == "1"
 _SUBPROCESS_TIMEOUT_SECONDS = 60
+ALLOWED_PYTHON_INVOCATIONS = ("python3 -c", "which python3")
+PYTHON_COMMAND = re.compile(r"(?<![\w/.-])python(?:3)?\s+(?P<arg>\"[^\"]*\"|'[^']*'|\S+)")
+
+
+def python_plugin_script_invocations(text):
+    """Find direct Python launches of plugin scripts, allowing inline probes and interpreter lookup."""
+    found = []
+    for line in text.splitlines():
+        if any(allowed in line for allowed in ALLOWED_PYTHON_INVOCATIONS):
+            continue
+        for match in PYTHON_COMMAND.finditer(line):
+            argument = match.group("arg").strip("\"'")
+            if ".py" in argument or argument.startswith("$") or "<runtime.script>" in argument:
+                found.append(line.strip())
+    return found
 
 
 def _run_subprocess(*popenargs, **kwargs):
@@ -287,7 +302,14 @@ class RenderingTests(unittest.TestCase):
         self.assertEqual(len(templates), 4 + 5 + 26 + 9)  # agents, SKILL.md + 4 assets templates (incl. triage README, guidelines example), references, scripts
         for template in templates:
             for tracker in inst.RENDERINGS:
-                self.render(template, tracker)
+                with self.subTest(template=template.relative_to(TEMPLATES), tracker=tracker):
+                    rendered = self.render(template, tracker)
+                    self.assertEqual(python_plugin_script_invocations(rendered), [])
+
+        change_report = TEMPLATES / "skills" / "plan-anchoring" / "references" / "change-report.md.j2"
+        rendered = self.render(change_report, "br")
+        regression = rendered.replace('uv run --script "$R"', 'python3 "$R"', 1)
+        self.assertTrue(python_plugin_script_invocations(regression), "the scanner must catch a Python change-report launch")
 
     def test_installer_imports_the_neutral_scripts_exactly_as_installed(self):
         """install.py loads result.py and plan_anchor_paths.py from their templates' bodies: the same bytes it installs."""
@@ -316,6 +338,15 @@ class RenderingTests(unittest.TestCase):
                 metadata = tomllib.loads("\n".join(line.removeprefix("# ") for line in match.group(1).splitlines()))
                 self.assertEqual(metadata["requires-python"], ">=3.11")
                 self.assertEqual(metadata["dependencies"], dependencies)
+
+    def test_decidr_client_consent_command_is_patched_and_fails_closed(self):
+        raw = inst.CLIENT_REMOTE_JUDGE_SET + "\n"
+        patched = inst.patch_client_remote_judge_command(raw)
+        self.assertIsInstance(patched, inst.Ok)
+        self.assertEqual(patched.value, inst.CLIENT_REMOTE_JUDGE_SET_UV + "\n")
+        missing = inst.patch_client_remote_judge_command("REMOTE_JUDGE_SET = 'changed'\n")
+        self.assertIsInstance(missing, inst.Err)
+        self.assertEqual(missing.error.code, "RENDER.FAILED")
 
     def test_cli_render_matches_the_wheel(self):
         """The script tests fall back to the sc-compose CLI where the wheel is missing; both render the same bytes."""
@@ -879,7 +910,10 @@ class InstallTests(unittest.TestCase):
         repo = TempRepo(self, beads="sqlite")
         self.assertIsInstance(run_install(repo), inst.Ok)
         installed = (repo.root / ".claude/skills/plan-anchoring" / inst.CLIENT).read_text(encoding="utf-8")
-        self.assertEqual(installed.rstrip("\n"), (root / "client.py").read_text(encoding="utf-8").rstrip("\n"))
+        raw = (root / "client.py").read_text(encoding="utf-8")
+        expected = inst.patch_client_remote_judge_command(raw)
+        self.assertIsInstance(expected, inst.Ok)
+        self.assertEqual(installed.rstrip("\n"), expected.value.rstrip("\n"))
 
     def test_cli_envelope_and_exit_codes(self):
         repo = TempRepo(self, beads="sqlite")

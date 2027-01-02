@@ -56,6 +56,7 @@ class TrackerPromptRegressionTests(unittest.TestCase):
     def _planning_gate_obtains_tracker_from_resolve(self, tracker):
         SKILL = rendered_skill(tracker)
         skill = (SKILL / "SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("which uv && uv --version", skill)
         self.assertIn('uv run --script "$T" resolve', skill)
         self.assertIn("jq -r '.data.tracker // empty'", skill)
         self.assertIn(".sc/plan-anchor/settings.yaml", skill)
@@ -72,6 +73,8 @@ class TrackerPromptRegressionTests(unittest.TestCase):
         for tracker, harness in ((t, h) for t in TRACKERS for h in HARNESSES):
             with self.subTest(tracker=tracker, harness=harness):
                 prompt = rendered_agent(tracker, harness, "anchor-sprint-review.md").read_text(encoding="utf-8")
+                self.assertIn("uv --version", prompt)
+                self.assertIn("python3 --version", prompt)
                 self.assertIn('anchor_tracker.py" resolve --repository-root "$ROOT"', prompt)
                 self.assertIn('when `anchor_tracker` was supplied and differs', prompt)
                 self.assertIn('"$ANCHOR_TRACKER" show "$qb" --json', prompt)
@@ -90,6 +93,13 @@ class TrackerPromptRegressionTests(unittest.TestCase):
                        "Dolt provisioning is outside this skill", "## Anchor tracker selection"):
             with self.subTest(needle=needle):
                 self.assertIn(needle, doc)
+
+    def test_readme_documents_the_wheel_pin_and_uv(self):
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        for needle in ("sc-decidr==0.6.5", "uv pip install", "Plan-anchor pins exactly",
+                       "judge-jev uses a compatible version range"):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, readme)
 
 
 if __name__ == "__main__":
