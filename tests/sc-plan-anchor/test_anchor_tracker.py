@@ -48,7 +48,7 @@ REMOTE_JUDGE_TRUE = (
 )
 GIT = shutil.which("git")
 HAS_YAML = importlib.util.find_spec("yaml") is not None
-NO_YAML_REASON = ("PyYAML is not installed (python3 -m pip install pyyaml); settings-backed tests need it. "
+NO_YAML_REASON = ("PyYAML is not installed (uv run --script <this script>); settings-backed tests need it. "
                   "Tests marked without_yaml still run and prove DEPENDENCY.PYYAML is returned.")
 
 
@@ -355,7 +355,7 @@ class MalformedInputTests(RepoCase):
         self.pin("br")
         with mock.patch.dict(sys.modules, {"yaml": None}):
             error = self.assertErr(self.resolve(), "DEPENDENCY.PYYAML")
-            self.assertIn("python3 -m pip install pyyaml", error.action)
+            self.assertIn("uv run --script", error.action)
             # Even with no settings file, resolve does not silently skip validation.
             self.settings_file.unlink()
             self.assertErr(self.resolve(), "DEPENDENCY.PYYAML")
@@ -824,7 +824,7 @@ class FakeExecutableEndToEndTests(unittest.TestCase):
     def test_pyyaml_missing_through_the_cli(self):
         code, env, _ = self.run_cli("resolve", prelude="\nsys.modules['yaml'] = None")
         self.assertEqual((code, env["error"]["code"]), (2, "DEPENDENCY.PYYAML"))
-        self.assertIn("python3 -m pip install pyyaml", env["error"]["suggested_action"])
+        self.assertIn("uv run --script", env["error"]["suggested_action"])
 
 
 class RepositoryContractTests(unittest.TestCase):

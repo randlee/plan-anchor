@@ -85,13 +85,13 @@ Hermes distribution is likewise deferred; it has no marketplace manifest and thi
 
 | Need | For | Notes |
 | --- | --- | --- |
-| `python3` 3.11+ | everything | Scripts are standard-library only except `anchor_tracker.py` and `plan_anchor_settings.py` (PyYAML) and `jev_judge.py` (`sc-decidr`) |
+| `python3` 3.11+ and `uv` | everything | Installed scripts use PEP 723 metadata and run with `uv run --script` |
 | `sc-compose` CLI 1.10.1+ | tuning and report rendering | Install the [release binary](https://github.com/randlee/sc-compose/releases) with the commands in the installed reference; the PyPI wheel does not install this command |
-| `sc-decidr` wheel | the installer and every `jev_judge.py` command | Install `sc-decidr>=0.6.4,<0.7` from [PyPI](https://pypi.org/project/sc-decidr/). The installer renders `scripts/decidr_client.py` from it. |
-| PyYAML 5.1+ | anchor tracker selection, live Jev calls | `python3 -m pip install pyyaml`; reads `.sc/plan-anchor/settings.yaml` |
+| `sc-decidr` wheel | the installer and every `jev_judge.py` command | Plan-anchor pins `sc-decidr==0.6.5` in PEP 723 metadata; run installed scripts with `uv run --script`. The installer renders `scripts/decidr_client.py` from that wheel. |
+| PyYAML 5.1+ | anchor tracker selection, live Jev calls | Declared by the installed scripts and supplied by `uv run --script`; reads `.sc/plan-anchor/settings.yaml` |
 | `br` ([beads_rust](https://github.com/Dicklesworthstone/beads_rust)) 0.7.x, or `bd` ([beads](https://github.com/steveyegge/beads)) 1.x with an existing Dolt-backed `.beads/` | the bead tree and reading beads | `anchor_tracker.py resolve` selects one (see installation-and-troubleshooting); agents use it read-only; the skill creates anchor beads and posts comments from the main session |
 | `TYPESAFE_API_KEY` or a platform credential | the Jev-backed workflow | The environment key wins; a local interactive host may otherwise use the documented macOS Keychain, Windows Credential Manager, or Linux Secret Service entry. Cloud and remote agents use platform secrets; never commit a key. |
-| `allow_remote_judge: true` in `.sc/plan-anchor/settings.yaml` | every live Jev operation | Your one-time answer to whether scoped plan text may be sent to TypeSafe: `install.py --allow-remote-judge` (or `--no-remote-judge`), or `python3 .claude/skills/plan-anchoring/scripts/plan_anchor_settings.py set allow_remote_judge true\|false` (in the install folder); commit the file. Absent or `false`: live calls are refused |
+| `allow_remote_judge: true` in `.sc/plan-anchor/settings.yaml` | every live Jev operation | Your one-time answer to whether scoped plan text may be sent to TypeSafe: `install.py --allow-remote-judge` (or `--no-remote-judge`), or `uv run --script .claude/skills/plan-anchoring/scripts/plan_anchor_settings.py set allow_remote_judge true\|false` (in the install folder); commit the file. Absent or `false`: live calls are refused |
 
 Offline dry runs, deterministic lint/shape/render commands, fixture-answer tests, and record maintenance need neither value. They support development and inspection; they do not replace the live rubric, tuning, and gate judgments required by the skill.
 
@@ -243,14 +243,15 @@ plugins/sc-plan-anchor/
 
 ## Development
 
-Install the CLI from the Need table, then the test dependencies CI uses:
+Install the CLI from the Need table, then create a development environment and install the test dependencies CI uses:
 
 ```bash
-python3 -m pip install "jsonschema>=4,<5" "pyyaml>=5.1" "sc-compose>=1.10.1"
-python3 -m unittest discover -s tests/sc-plan-anchor -v
+uv venv
+uv pip install "jsonschema>=4,<5" "pyyaml>=5.1" "sc-compose>=1.10.1" "sc-decidr==0.6.5"
+uv run python -m unittest discover -s tests/sc-plan-anchor -v
 ```
 
-Install the wheel with `python3 -m pip install 'sc-decidr>=0.6.4,<0.7'` before running these tests. The sc-decidr range is `SC_DECIDR_SPEC` in `plugins/sc-plan-anchor/install.py`; the dependency-floor CI job installs its floor. The dependency-floor CI job also runs without PyYAML and with `pyyaml==5.1`; the installer job requires the sc-compose Python wheel as well as its separate CLI.
+Plan-anchor pins exactly `sc-decidr==0.6.5` because it renders and ships the client from that wheel; judge-jev uses a compatible version range so its releases can move within the supported API. CI installs the same exact pin. The dependency-floor CI job also runs without PyYAML and with `pyyaml==5.1`; the installer job requires the sc-compose Python wheel as well as its separate CLI.
 
 Maintainer tests live outside the marketplace plugin so plugin consumers do not
 redistribute or inherit this repository's test suite. They use fixture answers

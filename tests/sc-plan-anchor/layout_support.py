@@ -157,6 +157,13 @@ def render_cli(template: Path, tracker: str, out: Path) -> None:
     data = out.read_bytes()
     if not data.endswith(b"\n"):
         out.write_bytes(data + b"\n")
+    inst = installer()
+    if template == inst.client_template():
+        rendered = out.read_text(encoding="utf-8")
+        patched = inst.patch_client_remote_judge_command(rendered)
+        if isinstance(patched, inst.Err):
+            raise AssertionError(patched.error.message)
+        out.write_text(patched.value, encoding="utf-8")
 
 
 def render_skill_cli(tracker: str, dest: Path) -> None:

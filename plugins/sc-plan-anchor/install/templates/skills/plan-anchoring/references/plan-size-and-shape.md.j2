@@ -43,7 +43,7 @@ Jev accepts far more than a reasonable bead contains but does not read it evenly
 Counting and sizing are the script's job, never Jev's. `shape` reports, per bead and for the set:
 
 ```bash
-python3 "$S" shape --beads {% if tracker == "br" %}<dir of br show --json files{% elif tracker == "bd" %}<dir of bd show --json files{% endif %} | --children-json <file>> [--anchors "$A"] [--format md]
+uv run --script "$S" shape --beads {% if tracker == "br" %}<dir of br show --json files{% elif tracker == "bd" %}<dir of bd show --json files{% endif %} | --children-json <file>> [--anchors "$A"] [--format md]
 ```
 
 | Metric | Why it matters |

@@ -2,7 +2,7 @@
 name: plan-anchor-installer
 description: Install or upgrade plan-anchor (the plan-anchoring skill and its anchor-plan-review, anchor-sprint-review, anchor-tuning and anchor-cleanup-proposer agents) into a repository or a parent folder of repositories, rendered for one anchor tracker (br or bd). Use when the user asks to install, set up, upgrade, reinstall or switch the tracker of plan-anchor or plan anchoring, or when the session-start notice says a newer plan-anchor is available. Never installs globally.
 metadata:
-  version: "0.18.2"
+  version: "0.18.3"
 ---
 
 # plan-anchor installer
@@ -41,7 +41,7 @@ the installer refuses those with `INSTALL.DEST_GLOBAL`.
 Before anything else, compare versions (read-only):
 
 ```bash
-uv run "${CLAUDE_PLUGIN_ROOT}/install.py" --dest <folder> --status
+uv run --script "${CLAUDE_PLUGIN_ROOT}/install.py" --dest <folder> --status
 ```
 
 Report `data.message` to the user, for example "installed 0.7.3, installer
@@ -71,7 +71,7 @@ Read `<folder>/.sc/plan-anchor/settings.yaml` if it exists.
 ## 3. Install, or upgrade by rerunning
 
 ```bash
-uv run "${CLAUDE_PLUGIN_ROOT}/install.py" --dest <folder> --tracker br|bd \
+uv run --script "${CLAUDE_PLUGIN_ROOT}/install.py" --dest <folder> --tracker br|bd \
   --allow-remote-judge|--no-remote-judge [--target claude,codex,cursor] [--dry-run]
 ```
 

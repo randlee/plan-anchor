@@ -36,7 +36,7 @@ ROOT = Path(__file__).resolve().parents[2]
 PLUGIN = ROOT / "plugins" / "sc-plan-anchor"
 SETTINGS_SCRIPT = SCRIPTS / "plan_anchor_settings.py"
 HAS_YAML = importlib.util.find_spec("yaml") is not None
-NO_YAML = "PyYAML is not installed (python3 -m pip install pyyaml); parsing a present settings file needs it"
+NO_YAML = "PyYAML is not installed (uv run --script <this script>); parsing a present settings file needs it"
 KEY = {"TYPESAFE_API_KEY": "sk-test-0001"}
 OLD_VAR = "PLAN_ANCHOR_ALLOW_REMOTE_JUDGE"
 HEADER = ("# .sc/plan-anchor/settings.yaml\n"
@@ -44,7 +44,7 @@ HEADER = ("# .sc/plan-anchor/settings.yaml\n"
           "schema_version: 1\n")
 REMOTE_COMMENT = "# allow_remote_judge: may plan text be sent to TypeSafe (Jev) for judging? Only the user decides it.\n"
 ABSENT_ACTION = ("Ask the user once whether this text may be sent to TypeSafe (Jev), record the answer with "
-                 "`python3 scripts/plan_anchor_settings.py set allow_remote_judge true|false`, and commit "
+                 "`uv run --script scripts/plan_anchor_settings.py set allow_remote_judge true|false`, and commit "
                  ".sc/plan-anchor/settings.yaml. Never infer consent from prior runs. "
                  "Use --dry-run to inspect the request instead.")
 AGENT_RULE = ("Never write `allow_remote_judge`; only the user decides it. "
@@ -263,7 +263,7 @@ class LiveCallConsentTests(JevTestCase):
         with mock.patch.dict(sys.modules, {"yaml": None}):
             j, t = judged(self, repo)
         self.assertEqual((j.code, j.out["error"]["code"], t.bodies), (2, "DEPENDENCY.PYYAML", []))
-        self.assertIn("python3 -m pip install pyyaml", j.out["error"]["suggested_action"])
+        self.assertIn("uv run --script", j.out["error"]["suggested_action"])
 
     def test_outside_a_repository_is_a_typed_error(self):
         with tempfile.TemporaryDirectory() as d:

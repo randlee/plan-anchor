@@ -121,7 +121,7 @@ JEV_CASES = {
                                     ".sc/plan-anchor/settings.yaml does not set allow_remote_judge.",
                          "recoverable": False,
                          "suggested_action": "Ask the user once whether this text may be sent to TypeSafe (Jev), record the answer with "
-                                             "`python3 scripts/plan_anchor_settings.py set allow_remote_judge true|false`, and commit "
+                                             "`uv run --script scripts/plan_anchor_settings.py set allow_remote_judge true|false`, and commit "
                                              ".sc/plan-anchor/settings.yaml. Never infer consent from prior runs. Use --dry-run to inspect the request instead."}, None),
     # The variable that used to opt in has no effect any more.
     "policy_env_var_ignored": (JUDGE, {"anchors.json": LOCKED, "item.txt": ITEM, ".git/HEAD": "ref: refs/heads/main\n"},
@@ -131,7 +131,7 @@ JEV_CASES = {
                                            ".sc/plan-anchor/settings.yaml does not set allow_remote_judge.",
                                 "recoverable": False,
                                 "suggested_action": "Ask the user once whether this text may be sent to TypeSafe (Jev), record the answer with "
-                                                    "`python3 scripts/plan_anchor_settings.py set allow_remote_judge true|false`, and commit "
+                                                    "`uv run --script scripts/plan_anchor_settings.py set allow_remote_judge true|false`, and commit "
                                                     ".sc/plan-anchor/settings.yaml. Never infer consent from prior runs. Use --dry-run to inspect the request instead."}, None),
     "allow_remote_flag_removed": (JUDGE + ["--allow-remote"], {"anchors.json": LOCKED, "item.txt": ITEM}, {"TYPESAFE_API_KEY": "sk"}, None, 2,
                                   {"code": "VALIDATION.INPUT", "message": "jev_judge.py: unrecognized arguments: --allow-remote",

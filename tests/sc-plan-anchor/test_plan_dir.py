@@ -23,7 +23,7 @@ from layout_support import TEST_TRACKER, TRACKERS, TARGETS, rendered_agent, rend
 ROOT = Path(__file__).resolve().parents[2]
 PLUGIN = ROOT / "plugins" / "sc-plan-anchor"
 HAS_YAML = importlib.util.find_spec("yaml") is not None
-NO_YAML = "PyYAML is not installed (python3 -m pip install pyyaml); parsing a present settings file needs it"
+NO_YAML = "PyYAML is not installed (uv run --script <this script>); parsing a present settings file needs it"
 OLD_LITERALS = ("phase-current", "doc/plan/")
 BAD = ("docs/plans/phase-<current>", "../plans", "docs/../x", "/abs/plans", "docs/plans/", "docs//plans",
        "docs\\plans", "C:/plans", " docs/plans/phase-b", "")
