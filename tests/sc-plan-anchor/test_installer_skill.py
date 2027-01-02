@@ -497,7 +497,9 @@ class UpgradeFromMarketplaceReleaseTests(Scratch):
         lock_path = repo.path(inst.LOCK_RELPATH)
         lock = json.loads(lock_path.read_text(encoding="utf-8"))
         retired = [
+            ".claude/skills/plan-anchoring/assets/fixtures/testability-calibration.v2.json",
             ".claude/skills/plan-anchoring/assets/schemas/agent-runner-attestation.schema.json",
+            ".codex/skills/plan-anchoring/assets/fixtures/testability-calibration.v2.json",
             ".codex/skills/plan-anchoring/assets/schemas/agent-runner-attestation.schema.json",
         ]
         for path in retired:
@@ -516,6 +518,7 @@ class UpgradeFromMarketplaceReleaseTests(Scratch):
             self.assertFalse(repo.path(path).exists())
         self.assertEqual(data["plan"]["backup"], [])
         for target in ("claude", "codex"):
+            self.assertIn(f".{target}/skills/plan-anchoring/assets/fixtures/testability-calibration.v3.json", data["plan"]["create"])
             self.assertIn(f".{target}/skills/plan-anchoring/registry.yaml", data["plan"]["create"])
             self.assertIn(f".{target}/skills/plan-anchoring/scripts/plan_anchor_paths.py", data["plan"]["create"])
         new_lock = json.loads(lock_path.read_text(encoding="utf-8"))

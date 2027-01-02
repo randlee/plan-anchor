@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.18.4 — 2027-01-02
+
+- Ship testability calibration corpus v3 with corrected faithful statements and a narrowed-prohibition negative case; expected labels are unchanged.
+- The shipped rubric was accepted on v2 and has not yet been run on v3. New candidates must not treat adding stdout as a permitted normalization.
+
 ## 0.18.3 — 2027-01-01
 
 - Give installed scripts PEP 723 dependencies and run them with `uv run --script`.
