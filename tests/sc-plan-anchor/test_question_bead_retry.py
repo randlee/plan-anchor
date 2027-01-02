@@ -51,6 +51,7 @@ n=$(cat "{d}/calls" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "{d}/calls
 cat "{d}/show.json"
 """)
         executable(bin_dir / "sleep", f"#!{BASH}\necho \"$1\" >> \"{d}/sleeps\"\n")
+        executable(bin_dir / "uv", f"#!{BASH}\n[ \"$1\" = run ] && [ \"$2\" = --script ] || exit 99\nshift 2\nexec python3 \"$@\"\n")
         executable(d / "preflight.py", "import sys\nprint('{}')\n")
         anchors = {"anchors": [{"id": "ANC-001", "status": "locked", "beads": {"plan_questions": "q-1"}}]}
         (d / "anchors.json").write_text(json.dumps(anchors), encoding="utf-8")
