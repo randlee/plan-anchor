@@ -7,6 +7,11 @@ required_variables:
   - tracker
   - version
 ---
+#!/usr/bin/env python3
+# /// script
+# requires-python = ">=3.11"
+# dependencies = ["pyyaml"]
+# ///
 """Settings for sc-plan-anchor: ``.sc/plan-anchor/settings.yaml``.
 
 The file follows the shared .sc/ convention: one subfolder per package
@@ -24,8 +29,8 @@ whole: keys are never merged across files, so an override that omits
 unknown or duplicate keys are rejected, so a typo never silently falls back to
 a default.
 
-This is the only plan-anchoring module that needs PyYAML
-(``python3 -m pip install pyyaml``). PyYAML is imported lazily, so importing
+This is the only plan-anchoring module that needs PyYAML. Run this installed
+script with ``uv run --script`` to supply it. PyYAML is imported lazily, so importing
 this module never fails; a missing PyYAML is returned as
 ``DEPENDENCY.PYYAML``. Every expected failure is returned as
 ``Err(ToolError)`` (see ``result.py``), never raised.
@@ -93,7 +98,7 @@ ALLOWED_KEYS = ("schema_version", "anchor_tracker", "allow_remote_judge", "plan_
 SETTABLE_KEYS = ("allow_remote_judge", "plan_dir", "reports_dir", "issue_url_template")
 REPORTS_DIR_DEFAULT = "site/reports/plan-anchor"
 PLAN_DIR_CONVENTION = "docs/plans/phase-<current>"
-PYYAML_INSTALL = "python3 -m pip install pyyaml"
+PYYAML_INSTALL = f"uv run --script {Path(sys.argv[0]).name}"
 ERROR_EXIT = 2
 
 SETTINGS_HEADER = """\
@@ -407,8 +412,8 @@ def git_ignored(root: Path, rel: str) -> Result[bool, str]:
 
 # ---------------------------------------------------------------- allow_remote_judge
 
-REMOTE_JUDGE_SET_COMMAND = "plan_anchor_settings.py set allow_remote_judge true|false"
-PLAN_DIR_SET_COMMAND = f"plan_anchor_settings.py set plan_dir {PLAN_DIR_CONVENTION}"
+REMOTE_JUDGE_SET_COMMAND = "uv run --script plan_anchor_settings.py set allow_remote_judge true|false"
+PLAN_DIR_SET_COMMAND = f"uv run --script plan_anchor_settings.py set plan_dir {PLAN_DIR_CONVENTION}"
 
 
 def remote_judge_consent(root: Path) -> Result[bool, ToolError]:

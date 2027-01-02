@@ -67,7 +67,7 @@ def _missing_deps():
 
 
 MISSING = _missing_deps()
-SKIP_REASON = (f"needs {', '.join(MISSING)}: pip install pyyaml 'sc-compose>=1.10.1' "
+SKIP_REASON = (f"needs {', '.join(MISSING)}: uv run --script plugins/sc-plan-anchor/install.py "
                "(sc-compose must be installed); CI's installer job runs these")
 
 
@@ -94,6 +94,7 @@ class InstallerPythonFloorTests(unittest.TestCase):
         metadata = tomllib.loads("\n".join(line.removeprefix("# ") for line in match.group(1).splitlines()))
         self.assertEqual(metadata["requires-python"], ">=3.11")
         self.assertIn("sc-compose>=1.10.1", metadata["dependencies"])
+        self.assertIn("sc-decidr==0.6.5", metadata["dependencies"])
 
     def test_sc_compose_requires_1_10_1_without_an_upper_bound(self):
         from importlib import metadata
@@ -298,6 +299,23 @@ class RenderingTests(unittest.TestCase):
             for tracker in inst.TRACKERS:
                 with self.subTest(script=name, tracker=tracker):
                     self.assertEqual(self.render(template, tracker), body)
+
+    def test_runtime_scripts_render_pep723_dependencies(self):
+        expected = {
+            "jev_judge.py": ["pyyaml", "sc-decidr==0.6.5"],
+            "change_report.py": ["pyyaml", "sc-decidr==0.6.5"],
+            "anchor_tracker.py": ["pyyaml"],
+            "plan_anchor_settings.py": ["pyyaml"],
+        }
+        scripts = TEMPLATES / "skills" / "plan-anchoring" / "scripts"
+        for name, dependencies in expected.items():
+            with self.subTest(script=name):
+                rendered = self.render(scripts / f"{name}.j2", "br")
+                match = re.search(r"(?m)^# /// script\n((?:#.*\n)*?)# ///$", rendered)
+                self.assertIsNotNone(match, f"{name} must render PEP 723 metadata")
+                metadata = tomllib.loads("\n".join(line.removeprefix("# ") for line in match.group(1).splitlines()))
+                self.assertEqual(metadata["requires-python"], ">=3.11")
+                self.assertEqual(metadata["dependencies"], dependencies)
 
     def test_cli_render_matches_the_wheel(self):
         """The script tests fall back to the sc-compose CLI where the wheel is missing; both render the same bytes."""
@@ -839,7 +857,8 @@ class InstallTests(unittest.TestCase):
             return real(name)
 
         cases = [(missing, "not installed")]
-        cases += [(lambda name, found=found: found if name == "sc-decidr" else real(name), found) for found in ("0.4.1", "0.6.0", "0.6.1", "0.7.0")]
+        cases += [(lambda name, found=found: found if name == "sc-decidr" else real(name), found)
+                  for found in ("0.4.1", "0.6.0", "0.6.1", "0.6.4", "0.6.6", "0.7.0")]
         for version, message in cases:
             with self.subTest(message=message), mock.patch.object(inst.metadata, "version", side_effect=version):
                 repo = TempRepo(self, beads="sqlite")

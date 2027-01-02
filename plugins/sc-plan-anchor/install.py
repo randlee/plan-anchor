@@ -4,15 +4,15 @@
 # dependencies = [
 #   "pyyaml>=5.1",
 #   "sc-compose>=1.10.1",
-#   "sc-decidr>=0.6.4,<0.7",
+#   "sc-decidr==0.6.5",
 # ]
 # ///
 """Install plan-anchor (the plan-anchoring skill and its agents) into a folder, rendered for one tracker.
 
-    uv run install.py --dest <folder> [--tracker br|bd]
+    uv run --script install.py --dest <folder> [--tracker br|bd]
         [--target claude,codex,cursor] [--init-br] [--overwrite] [--dry-run]
         [--allow-remote-judge | --no-remote-judge]
-    uv run install.py --dest <folder> --status     # read-only: installed vs installer version
+    uv run --script install.py --dest <folder> --status     # read-only: installed vs installer version
 
 The marketplace plugin ships only the ``plan-anchor-installer`` skill; it runs
 this script.
@@ -210,9 +210,8 @@ REGISTRY = "registry.yaml"   # per-target file installed in the skill directory
 TEMPLATE_NAME_PREFIX = "name: sc-plan-anchor-"
 SC_COMPOSE_FLOOR = (1, 10, 1)
 SC_COMPOSE_SPEC = "sc-compose>=1.10.1"
-SC_DECIDR_SPEC = "sc-decidr>=0.6.4,<0.7"
-SC_DECIDR_FLOOR, SC_DECIDR_CEILING = (tuple(map(int, (value + ".0.0").split(".")[:3]))
-                                     for value in re.findall(r"\d+(?:\.\d+)*", SC_DECIDR_SPEC))
+SC_DECIDR_SPEC = "sc-decidr==0.6.5"
+SC_DECIDR_VERSION = "0.6.5"
 CLIENT = "scripts/decidr_client.py"   # rendered from the installed sc-decidr wheel's template, never committed here
 CLIENT_NAME = "plan-anchor"
 IGNORED = frozenset({"__pycache__", ".DS_Store"})
@@ -328,8 +327,7 @@ def load_package(plugin_dir: Path = PLUGIN_DIR) -> Result[Package, ToolError]:
 
 
 def check_sc_compose() -> Result[Any, ToolError]:
-    action = (f"Run with `uv run {Path(__file__).name}` (it installs {SC_COMPOSE_SPEC} itself), or "
-              f"python3 -m pip install '{SC_COMPOSE_SPEC}'.")
+    action = f"Run with `uv run --script {Path(__file__).name}` (it installs {SC_COMPOSE_SPEC} itself)."
     try:
         module = importlib.import_module("sc_compose")
     except ImportError as exc:
@@ -348,14 +346,12 @@ def check_sc_compose() -> Result[Any, ToolError]:
 
 def check_sc_decidr() -> Result[str, ToolError]:
     """The installed sc-decidr version, when it is in the supported range and carries the client template."""
-    action = (f"Run with `uv run {Path(__file__).name}` (it installs {SC_DECIDR_SPEC} itself), or "
-              f"python3 -m pip install '{SC_DECIDR_SPEC}'.")
+    action = f"Run with `uv run --script {Path(__file__).name}` (it installs {SC_DECIDR_SPEC} itself)."
     try:
         version = metadata.version("sc-decidr")
     except metadata.PackageNotFoundError:
         return err("DEPENDENCY.SC_DECIDR", "the sc-decidr wheel is not installed", action)
-    parts = version_tuple(version)
-    if parts is None or not SC_DECIDR_FLOOR <= parts < SC_DECIDR_CEILING:
+    if version != SC_DECIDR_VERSION:
         return err("DEPENDENCY.SC_DECIDR", f"the sc-decidr wheel is {version}; this installer needs {SC_DECIDR_SPEC}",
                    action, data={"version": version})
     if not client_template().is_file():
@@ -522,7 +518,7 @@ _settings = _load_plain_script("plan_anchor_settings", (
                    "(--tracker) to switch this install." """.rstrip(), "fix"),
     ("required to read .sc/plan-anchor/settings.yaml", "required to read and write .sc/plan-anchor/settings.yaml"),
     ('f"Install it: {PYYAML_INSTALL}"',
-     f'"Run with `uv run {Path(__file__).name}`, or install it: python3 -m pip install pyyaml"'),
+     f'"Run with `uv run --script {Path(__file__).name}` to install its declared dependencies."'),
     ("from plan_anchor_paths import", f"from {_paths.__name__} import"),
     ("from result import", f"from {_result.__name__} import"),
 ))

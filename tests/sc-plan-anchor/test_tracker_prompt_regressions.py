@@ -56,7 +56,7 @@ class TrackerPromptRegressionTests(unittest.TestCase):
     def _planning_gate_obtains_tracker_from_resolve(self, tracker):
         SKILL = rendered_skill(tracker)
         skill = (SKILL / "SKILL.md").read_text(encoding="utf-8")
-        self.assertIn('python3 "$T" resolve', skill)
+        self.assertIn('uv run --script "$T" resolve', skill)
         self.assertIn("jq -r '.data.tracker // empty'", skill)
         self.assertIn(".sc/plan-anchor/settings.yaml", skill)
         for name in ("planning-review-workflow.md", "agent-delegation-workflow.md"):
@@ -86,7 +86,7 @@ class TrackerPromptRegressionTests(unittest.TestCase):
     def test_installation_doc_covers_br_and_selection(self):
         doc = (rendered_skill("br") / "references" / "installation-and-troubleshooting.md").read_text(encoding="utf-8")
         for needle in ("br init", "br sync --flush-only", "beads.db", "0.7.x", "PyYAML",
-                       "python3 -m pip install pyyaml", ".sc/plan-anchor/settings.yaml",
+                       "PEP 723 metadata", "uv run --script <script>", ".sc/plan-anchor/settings.yaml",
                        "Dolt provisioning is outside this skill", "## Anchor tracker selection"):
             with self.subTest(needle=needle):
                 self.assertIn(needle, doc)

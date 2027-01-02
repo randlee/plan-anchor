@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.18.3 — 2027-01-01
+
+- Give installed scripts PEP 723 dependencies and run them with `uv run --script`.
+- Pin sc-decidr 0.6.5 for rendered clients and self-contained judge/report scripts.
+
 ## 0.18.2 — 2027-01-01
 
 - Remove the unused agent-run attestation functions, schema and instructions. An upgrade deletes the installed schema.

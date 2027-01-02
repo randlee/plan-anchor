@@ -79,7 +79,7 @@ Rules `lint` enforces:
 - State the observable outcome, not a quality: "mostly deletions against <legacy>/crates/runtime", not "clean".
 - Under about 240 characters. Longer means it bundles.
 
-Run `python3 "$S" lint --anchors "$A" --id ANC-012` after writing; fix warnings before asking for approval.
+Run `uv run --script "$S" lint --anchors "$A" --id ANC-012` after writing; fix warnings before asking for approval.
 
 ## Proposing and confirming
 
@@ -96,8 +96,8 @@ Before `add`, compare the candidate against every anchor in `anchors.md`, includ
 For a set that has grown:
 
 ```bash
-python3 "$S" dedupe --anchors "$A"            # lexical pairs
-python3 "$S" dedupe --anchors "$A" --jev      # asks Jev per candidate pair: same constraint?
+uv run --script "$S" dedupe --anchors "$A"            # lexical pairs
+uv run --script "$S" dedupe --anchors "$A" --jev      # asks Jev per candidate pair: same constraint?
 ```
 
 For each confirmed pair, keep the better statement, fold any missing condition into it with `update --statement`, and `retire --id ANC-0xx --replaced-by ANC-0yy --reason duplicate` the other. Two anchors for one constraint double-count in coverage and reports.
@@ -119,7 +119,7 @@ One testable constraint per anchor. "Copy the legacy crates and strip the legacy
 | `fixtures.pass` / `fixtures.fail` | What a bead would say if it satisfied or violated the anchor | One sentence each; draft and record with `update --fixture-pass/--fixture-fail` (no approval wait; the drift review checks them); `check-fixtures` confirms they land |
 
 ```bash
-python3 "$S" add --anchors "$A" \
+uv run --script "$S" add --anchors "$A" \
   --quote "copy the libraries from the legacy repo as the starting point and remove the legacy-specific code" \
   --statement "The runtime crates are created by copying the legacy repo's runtime crates and deleting the legacy-specific modules; no runtime crate is written from scratch." \
   --stated-by "<name>" --context "planning session" --summary "Runtime crates copied from the legacy repo, not rewritten" \

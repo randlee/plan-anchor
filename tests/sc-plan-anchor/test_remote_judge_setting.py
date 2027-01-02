@@ -36,7 +36,7 @@ ROOT = Path(__file__).resolve().parents[2]
 PLUGIN = ROOT / "plugins" / "sc-plan-anchor"
 SETTINGS_SCRIPT = SCRIPTS / "plan_anchor_settings.py"
 HAS_YAML = importlib.util.find_spec("yaml") is not None
-NO_YAML = "PyYAML is not installed (python3 -m pip install pyyaml); parsing a present settings file needs it"
+NO_YAML = "PyYAML is not installed (uv run --script <this script>); parsing a present settings file needs it"
 KEY = {"TYPESAFE_API_KEY": "sk-test-0001"}
 OLD_VAR = "PLAN_ANCHOR_ALLOW_REMOTE_JUDGE"
 HEADER = ("# .sc/plan-anchor/settings.yaml\n"
@@ -263,7 +263,7 @@ class LiveCallConsentTests(JevTestCase):
         with mock.patch.dict(sys.modules, {"yaml": None}):
             j, t = judged(self, repo)
         self.assertEqual((j.code, j.out["error"]["code"], t.bodies), (2, "DEPENDENCY.PYYAML", []))
-        self.assertIn("python3 -m pip install pyyaml", j.out["error"]["suggested_action"])
+        self.assertIn("uv run --script", j.out["error"]["suggested_action"])
 
     def test_outside_a_repository_is_a_typed_error(self):
         with tempfile.TemporaryDirectory() as d:

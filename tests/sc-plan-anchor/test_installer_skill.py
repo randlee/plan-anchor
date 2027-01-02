@@ -411,9 +411,9 @@ class InstallerSkillTextTests(unittest.TestCase):
         self.assertIn(f'version: "{VERSION}"', front)
 
     def test_runs_the_installer_from_the_plugin_directory(self):
-        self.assertIn('uv run "${CLAUDE_PLUGIN_ROOT}/install.py" --dest <folder> --tracker br|bd', self.text)
+        self.assertIn('uv run --script "${CLAUDE_PLUGIN_ROOT}/install.py" --dest <folder> --tracker br|bd', self.text)
         self.assertIn("--allow-remote-judge|--no-remote-judge", self.text)
-        self.assertIn('uv run "${CLAUDE_PLUGIN_ROOT}/install.py" --dest <folder> --status', self.text)
+        self.assertIn('uv run --script "${CLAUDE_PLUGIN_ROOT}/install.py" --dest <folder> --status', self.text)
         self.assertNotIn("../", self.text)
 
     def test_compares_versions_first_and_upgrades_by_rerunning(self):
