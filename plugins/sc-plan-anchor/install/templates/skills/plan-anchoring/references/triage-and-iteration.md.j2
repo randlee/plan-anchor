@@ -87,8 +87,8 @@ Apply every fix the run found in one batch; each `to_fix` record and the anchor 
 Re-run only the affected beads; every live run stays recorded. Then:
 
 ```bash
-python3 "$S" diff --prev <run_id before> --next <run_id after>
-python3 "$S" coverage --project <phase> --gate plan --format md
+uv run --script "$S" diff --prev <run_id before> --next <run_id after>
+uv run --script "$S" coverage --project <phase> --gate plan --format md
 ```
 
 `diff` reports changed verdicts, `pass_to_fail`, `fail_to_pass`, and `item_size` (before, after, delta, grew); with `--expected` it reports corrections and regressions against known-correct verdicts. A failing-to-passing edit with `item_size.grew: true` is not accepted unless its `to_fix` record traces every added passage to a locked ANC/REQ/ADR that predates the failed run. A self-declared "required work" reason is not authority. A change on a bead and anchor you did not touch is noise before it is a regression (measured-behaviour.md). The script re-asks near-threshold cells once; a cell that still differs on unchanged input is `unstable`, not regressed.

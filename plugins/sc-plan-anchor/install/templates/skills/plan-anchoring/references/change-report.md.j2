@@ -21,7 +21,7 @@ After fast iteration and the drift review (`references/triage-and-iteration.md`)
 
 ```bash
 R="<this skill's directory>/scripts/change_report.py"
-python3 "$R" --anchors "$A" --baseline-rev <commit before the round> \
+uv run --script "$R" --anchors "$A" --baseline-rev <commit before the round> \
   --fixture-checks <check-fixtures output, oldest first> ... \
   --tuning-result <tournament result_vars.json, oldest first> ... \
   --drift-file "$P/anchor-tuning/drift-review-<date>.json"
@@ -52,7 +52,7 @@ Output is the JSON envelope `{success, data, error}`: `data` names the page, sid
 - **Drift review.** Findings as a table (severity, location, what changed, authority and its quote, suggested fix, status and fix note), the acceptable choices and the confirmations.
 - The page status is `FAIL` when an item's last run fails, else `DRIFT` while a finding is `open`, else `PASS`.
 
-Each panel has Copy JSON and Copy Context buttons; the page has a table of contents, status pills and a dark mode. Tracker ids (items and anchor beads) are links when `issue_url_template` is set in `.sc/plan-anchor/settings.yaml` (`python3 "<this skill's directory>/scripts/plan_anchor_settings.py" set issue_url_template 'https://tracker.example/issues/{id}'`), plain text otherwise.
+Each panel has Copy JSON and Copy Context buttons; the page has a table of contents, status pills and a dark mode. Tracker ids (items and anchor beads) are links when `issue_url_template` is set in `.sc/plan-anchor/settings.yaml` (`uv run --script "<this skill's directory>/scripts/plan_anchor_settings.py" set issue_url_template 'https://tracker.example/issues/{id}'`), plain text otherwise.
 
 ## How it renders
 

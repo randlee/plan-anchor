@@ -71,7 +71,7 @@ A typical override: for "copy the legacy crates as the starting point", `address
 ## Example request (dry run)
 
 ```bash
-python3 "$S" judge --anchors "$A" --gate plan --anchor ANC-012 \
+uv run --script "$S" judge --anchors "$A" --gate plan --anchor ANC-012 \
   --item-id ex-42 --item-title "Sprint 2 runtime" --item-file "$W/item.txt" --dry-run
 ```
 

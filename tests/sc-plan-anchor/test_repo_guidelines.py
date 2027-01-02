@@ -18,7 +18,7 @@ import plan_anchor_settings as settings_mod  # noqa: E402
 from layout_support import TARGETS, TRACKERS, rendered_agent, rendered_skill  # noqa: E402
 
 HAS_YAML = importlib.util.find_spec("yaml") is not None
-NO_YAML = "PyYAML is not installed (python3 -m pip install pyyaml); show needs it"
+NO_YAML = "PyYAML is not installed (uv run --script <this script>); show needs it"
 REL = ".sc/plan-anchor/plan-anchor-repo-guidelines.md"
 DEFINITION = "## Repository guidelines (optional)"
 

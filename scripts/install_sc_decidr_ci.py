@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install the oldest supported sc-decidr wheel from PyPI for CI."""
+"""Install plan-anchor's pinned sc-decidr wheel from PyPI for CI."""
 from pathlib import Path
 import re
 import subprocess
@@ -20,7 +20,8 @@ def run_child(argv):
 
 
 def main():
-    pins = re.findall(r'^SC_DECIDR_SPEC = "sc-decidr>=([0-9]+\.[0-9]+\.[0-9]+),<', INSTALLER.read_text(encoding="utf-8"), re.M)
+    pins = re.findall(r'^SC_DECIDR_SPEC = "sc-decidr==([0-9]+\.[0-9]+\.[0-9]+)"$',
+                      INSTALLER.read_text(encoding="utf-8"), re.M)
     if len(pins) != 1:
         raise SystemExit(f"Expected exactly one SC_DECIDR_SPEC in {INSTALLER}")
     version = pins[0]

@@ -8,6 +8,10 @@ required_variables:
   - version
 ---
 #!/usr/bin/env python3
+# /// script
+# requires-python = ">=3.11"
+# dependencies = ["pyyaml", "sc-decidr==0.6.5"]
+# ///
 """jev_judge.py - the deterministic half of plan anchoring.
 
 Everything that must not be left to a language model lives here: anchor ID
@@ -3664,7 +3668,7 @@ def cmd_trace(args) -> Result[dict, ClientError]:
                 "message": actions and actions["duplicates"],
                 "not_served": source["not_served"], "summary": summary, "warnings": warnings}
         if record is not None:
-            data.update({"run_id": record.run_id, "next": f"python3 scripts/change_report.py --trace {record.run_id}"})
+            data.update({"run_id": record.run_id, "next": f"uv run --script scripts/change_report.py --trace {record.run_id}"})
             digest = canonical_digest(TRACE_QUESTIONS)
             record.results = [{"item_id": c["record"], "anchor_id": c["anchor"], "candidate_id": TRACE_CANDIDATE, "repeat": 1,
                                "questions_sha256": digest, "verdict": c["class"], "error": c.get("error"),
@@ -4913,7 +4917,7 @@ def _main(argv=None) -> int:
     except UsageError as exc:
         usage = str(exc)
     if decidr_client is None:
-        missing = ToolError("DEPENDENCY.SC_DECIDR", "the sc-decidr wheel is not installed", "Install sc-decidr for the Python that runs this script.")
+        missing = ToolError("DEPENDENCY.SC_DECIDR", "the sc-decidr wheel is not installed", "Run this script with `uv run --script` to install its declared dependencies.")
         print(json.dumps({"success": False, "data": None, "error": missing.to_json()}, indent=2))
         return 2
     if usage is not None:

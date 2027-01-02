@@ -50,8 +50,8 @@ Anchor record: $A. The description is the testable statement; change it only thr
 PLANQ=$(bd create "$ID plan questions" --type decision --parent "$ANCHOR" --labels "anchor,anchor-questions,anchor:$ID,gate:plan" --silent --body-file "$T")
 DEVQ=$(bd create "$ID dev questions"  --type decision --parent "$ANCHOR" --labels "anchor,anchor-questions,anchor:$ID,gate:dev"  --silent --body-file "$T")
 {% endif %}
-python3 "$S" set-beads --anchors "$A" --id "$ID" --anchor-bead "$ANCHOR" --plan-bead "$PLANQ" --dev-bead "$DEVQ"
-python3 "$S" render --anchors "$A"
+uv run --script "$S" set-beads --anchors "$A" --id "$ID" --anchor-bead "$ANCHOR" --plan-bead "$PLANQ" --dev-bead "$DEVQ"
+uv run --script "$S" render --anchors "$A"
 ```
 
 {% if tracker == "br" %}
@@ -82,7 +82,7 @@ The wording of record is `assets/questions/plan.json` and `assets/questions/dev.
 
 ## How the agents read beads
 
-{% if tracker == "br" %}- `br show <id> --json` prints{% else %}- `"$ANCHOR_TRACKER" show <id> --json` prints{% endif %} a **one-element JSON array**. Text fields: `title`, `description`, `design`, `acceptance_criteria`, `notes`; an empty field is **absent**. Agents do not parse it: `python3 "$S" compose-item --show-json <file or -> --out <item.txt>` composes `# Title`, `## Description`, `## Design`, `## Acceptance criteria`, `## Notes` from what is present.
+{% if tracker == "br" %}- `br show <id> --json` prints{% else %}- `"$ANCHOR_TRACKER" show <id> --json` prints{% endif %} a **one-element JSON array**. Text fields: `title`, `description`, `design`, `acceptance_criteria`, `notes`; an empty field is **absent**. Agents do not parse it: `uv run --script "$S" compose-item --show-json <file or -> --out <item.txt>` composes `# Title`, `## Description`, `## Design`, `## Acceptance criteria`, `## Notes` from what is present.
 {% if tracker == "br" %}
 - `br show <id> --json` lists children under `dependents` (`dependency_type: parent-child`) with `id`, `title` and `status`; `br show <child id>... --json` returns each child's record, with `close_reason` when closed. `br list --label <label> ... --json` prints `{"issues": [...]}` with every label given (AND). `compose-item --children-json <file>` appends `## Closed beads`, one line per closed child.
 {% elif tracker == "bd" %}
@@ -100,7 +100,7 @@ The planner in the main session writes beads as planning happens.
 The planning gate posts its report on the judged planning bead; the development gate on the sprint bead or the PR. Done in the main session after the agent returns:
 
 ```bash
-python3 "$S" report --run <run_id> --format md > "$W/report.md"
+uv run --script "$S" report --run <run_id> --format md > "$W/report.md"
 {% if tracker == "br" %}
 br comments add <bead> --file "$W/report.md"     # or: br comments add <bead> "$(cat "$W/report.md")"
 {% elif tracker == "bd" %}

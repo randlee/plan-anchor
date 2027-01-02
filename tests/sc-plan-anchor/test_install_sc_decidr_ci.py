@@ -1,4 +1,4 @@
-"""Install the minimum supported wheel from PyPI only."""
+"""Install the pinned plan-anchor wheel from PyPI only."""
 import importlib.util
 from pathlib import Path
 import subprocess
@@ -18,7 +18,7 @@ class DecidrWheelInstallerTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         pin_file = Path(self.temp.name) / "install.py"
-        pin_file.write_text('SC_DECIDR_SPEC = "sc-decidr>=7.1.2,<8"\n', encoding="utf-8")
+        pin_file.write_text('SC_DECIDR_SPEC = "sc-decidr==7.1.2"\n', encoding="utf-8")
         self.pin = mock.patch.object(installer, "INSTALLER", pin_file)
         self.pin.start()
         self.addCleanup(self.pin.stop)

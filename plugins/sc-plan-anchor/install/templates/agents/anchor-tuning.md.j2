@@ -99,7 +99,7 @@ text, a target pass rate, or any instruction to produce a pass.
    names the obligation, distinguishes silence from conflict, and supplies
    concrete yes/no/unclear criteria.
 5. Write the oracle and candidates (`assets/schemas/tune-oracle.schema.json`,
-   `tune-candidates.schema.json`) and run `python3 <runtime.script> tournament
+   `tune-candidates.schema.json`) and run `uv run --script <runtime.script> tournament
    --request <file> --oracle <file> --candidates <file> --out <new folder under
    $P/anchor-tuning/>`. Never hand-roll the tournament or call Jev yourself. The
    runner freezes the oracle, refuses a changed one, runs at most four
