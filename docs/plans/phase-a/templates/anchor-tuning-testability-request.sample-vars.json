@@ -29,9 +29,9 @@
   "calibration_corpus": {
     "schema": "plan-anchor/testability-calibration/2",
     "version": 2,
-    "path": "plugins/sc-plan-anchor/install/templates/skills/plan-anchoring/assets/fixtures/testability-calibration.v2.json",
-    "sha256": "ce5f4efcfee74ecc767bb8c140bf749ef2e33c779f82397d5c42d96698a7b1bc",
-    "case_count": 17,
+    "path": "plugins/sc-plan-anchor/install/templates/skills/plan-anchoring/assets/fixtures/testability-calibration.v3.json",
+    "sha256": "a8d392376effab3a8e204e2f15cbcf7f51b6ed378f9fda542ea5f2caa0d32cc3",
+    "case_count": 18,
     "frozen_before_live": true
   },
   "current_questions": {

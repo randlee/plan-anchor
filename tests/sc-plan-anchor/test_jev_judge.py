@@ -755,14 +755,15 @@ def rubric_answers(**overrides):
 
 class RubricTests(JevTestCase):
     def test_frozen_calibration_corpus_covers_required_cases(self):
-        corpus_path = ASSETS / "fixtures" / "testability-calibration.v2.json"
+        corpus_path = ASSETS / "fixtures" / "testability-calibration.v3.json"
         corpus = json.loads(corpus_path.read_text())
         canonical = json.dumps(corpus, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
-        self.assertEqual(hashlib.sha256(canonical).hexdigest(), "ce5f4efcfee74ecc767bb8c140bf749ef2e33c779f82397d5c42d96698a7b1bc")
+        self.assertEqual(hashlib.sha256(canonical).hexdigest(), "a8d392376effab3a8e204e2f15cbcf7f51b6ed378f9fda542ea5f2caa0d32cc3")
         self.assertTrue(corpus["plan_independent"])
         self.assertTrue(corpus["active_phase_a_plan_text_excluded"])
         ids = {case["case_id"] for case in corpus["semantic_cases"]}
-        self.assertTrue({"a0-01-valid-directive", "a0-02-valid-prohibition",
+        self.assertEqual(len(corpus["semantic_cases"]), 18)
+        self.assertEqual({"a0-01-valid-directive", "a0-02-valid-prohibition",
                          "a0-03-structural-scope", "a0-04-global-scope",
                          "a0-05-atomic-from-multi-directive", "a0-06-genuinely-bundled",
                          "a0-07-unsupported-elaboration", "a0-08-vague-outcome",
@@ -770,7 +771,7 @@ class RubricTests(JevTestCase):
                          "a0-11-private-shorthand", "a0-12-unrecorded-approval",
                          "a0-13-shared-quote-first-atomic", "a0-14-shared-quote-second-atomic",
                          "a0-15-duplicate-first", "a0-16-duplicate-second",
-                         "a0-17-nondeclarative-form"} <= ids)
+                         "a0-17-nondeclarative-form", "a0-18-narrowed-prohibition"}, ids)
         for case in corpus["semantic_cases"]:
             expected = set(case["expected"])
             self.assertEqual(expected - {"atomicity"}, set(jj.RUBRIC_QUESTIONS) - {"single_constraint"})
